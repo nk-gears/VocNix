@@ -5,14 +5,14 @@
   --bg: #F6F4FF;
   --bg-soft: #F0ECFF;
   --surface: #FFFFFF;
-  --primary: #7C3AED;
-  --primary-600: #6D28D9;
-  --primary-700: #5B21B6;
-  --primary-300: #C4B5FD;
-  --primary-100: #EDE9FE;
-  --primary-50: #F5F3FF;
-  --grad: linear-gradient(135deg, #8B5CF6 0%, #6366F1 100%);
-  --grad-soft: linear-gradient(135deg, #A78BFA 0%, #818CF8 100%);
+  --primary: #0284C7;
+  --primary-600: #0369A1;
+  --primary-700: #075985;
+  --primary-300: #7DD3FC;
+  --primary-100: #E0F2FE;
+  --primary-50: #F0F9FF;
+  --grad: linear-gradient(135deg, #38BDF8 0%, #0284C7 100%);
+  --grad-soft: linear-gradient(135deg, #7DD3FC 0%, #38BDF8 100%);
   --ink: #1E1B2E;
   --ink-soft: #4B4560;
   --muted: #756F8A;
@@ -27,6 +27,8 @@
   --shadow-sm: 0 1px 2px rgba(76, 29, 149, 0.05);
   --shadow-card: 0 2px 8px rgba(88, 28, 189, 0.06), 0 1px 2px rgba(88, 28, 189, 0.04);
   --shadow-pop: 0 12px 32px rgba(88, 28, 189, 0.14);
+  --bg-tint-1: rgba(2, 132, 199, 0.08);
+  --bg-tint-2: rgba(56, 189, 248, 0.07);
   --radius: 16px;
   --radius-sm: 10px;
 }
@@ -43,9 +45,10 @@ html, body {
 body {
   min-height: 100vh;
   background-image:
-    radial-gradient(circle at 8% 0%, rgba(139, 92, 246, 0.08), transparent 40%),
-    radial-gradient(circle at 100% 0%, rgba(99, 102, 241, 0.07), transparent 35%);
+    radial-gradient(circle at 8% 0%, var(--bg-tint-1), transparent 40%),
+    radial-gradient(circle at 100% 0%, var(--bg-tint-2), transparent 35%);
   background-attachment: fixed;
+  transition: background-color 0.2s ease;
 }
 
 ::selection { background: var(--primary-300); color: var(--primary-700); }
@@ -188,6 +191,46 @@ body {
   background-repeat: no-repeat;
   background-position: right 12px center;
   cursor: pointer;
+}
+
+/* Theme switcher (mock review tool only — not part of the product UI) */
+.theme-switcher {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 7px;
+  max-width: 360px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 7px 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.theme-switcher label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.theme-swatch {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3px transparent;
+  transition: box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.theme-swatch:hover { transform: scale(1.12); }
+
+.theme-swatch.active {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3px var(--ink);
 }
 
 /* Cards */

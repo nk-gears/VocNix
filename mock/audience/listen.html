@@ -10,7 +10,7 @@
 <style>
   .play-ring {
     width: 172px; height: 172px; border-radius: 50%;
-    background: conic-gradient(from 0deg, #A78BFA, #7C3AED 45%, #6366F1 75%, #A78BFA 100%);
+    background: conic-gradient(from 0deg, var(--primary-300), var(--primary) 45%, var(--primary-600) 75%, var(--primary-300) 100%);
     display:flex; align-items:center; justify-content:center;
     padding: 8px;
   }
@@ -25,7 +25,26 @@
 <body style="background: var(--bg);">
 <div class="mock-banner">🎨 <b>VocNix Design Mock</b> — Audience role · <a href="../index.html" style="color:#fff;text-decoration:underline;">back to role picker</a></div>
 
-<div style="display:flex; justify-content:flex-end; padding: 18px 24px 0;">
+<div style="display:flex; justify-content:flex-end; align-items:center; gap:12px; padding: 18px 24px 0;">
+  <div class="theme-switcher">
+    <label>Theme</label>
+    <button class="theme-swatch" data-theme="purple" style="background:linear-gradient(135deg,#8B5CF6,#6366F1);" onclick="applyTheme('purple')" title="Purple (default)"></button>
+    <button class="theme-swatch" data-theme="indigo" style="background:linear-gradient(135deg,#6366F1,#4F46E5);" onclick="applyTheme('indigo')" title="Indigo"></button>
+    <button class="theme-swatch" data-theme="violet" style="background:linear-gradient(135deg,#C084FC,#9333EA);" onclick="applyTheme('violet')" title="Violet"></button>
+    <button class="theme-swatch" data-theme="blue" style="background:linear-gradient(135deg,#3B82F6,#2563EB);" onclick="applyTheme('blue')" title="Blue"></button>
+    <button class="theme-swatch" data-theme="teal" style="background:linear-gradient(135deg,#14B8A6,#0D9488);" onclick="applyTheme('teal')" title="Teal"></button>
+    <button class="theme-swatch" data-theme="rose" style="background:linear-gradient(135deg,#EC4899,#DB2777);" onclick="applyTheme('rose')" title="Rose"></button>
+    <button class="theme-swatch" data-theme="amber" style="background:linear-gradient(135deg,#FBBF24,#F59E0B);" onclick="applyTheme('amber')" title="Amber"></button>
+    <button class="theme-swatch" data-theme="orange" style="background:linear-gradient(135deg,#FB923C,#EA580C);" onclick="applyTheme('orange')" title="Orange"></button>
+    <button class="theme-swatch" data-theme="emerald" style="background:linear-gradient(135deg,#34D399,#059669);" onclick="applyTheme('emerald')" title="Emerald"></button>
+    <button class="theme-swatch" data-theme="green" style="background:linear-gradient(135deg,#4ADE80,#16A34A);" onclick="applyTheme('green')" title="Green"></button>
+    <button class="theme-swatch" data-theme="cyan" style="background:linear-gradient(135deg,#22D3EE,#0891B2);" onclick="applyTheme('cyan')" title="Cyan"></button>
+    <button class="theme-swatch active" data-theme="sky" style="background:linear-gradient(135deg,#38BDF8,#0284C7);" onclick="applyTheme('sky')" title="Sky"></button>
+    <button class="theme-swatch" data-theme="fuchsia" style="background:linear-gradient(135deg,#E879F9,#C026D3);" onclick="applyTheme('fuchsia')" title="Fuchsia"></button>
+    <button class="theme-swatch" data-theme="crimson" style="background:linear-gradient(135deg,#F87171,#DC2626);" onclick="applyTheme('crimson')" title="Crimson"></button>
+    <button class="theme-swatch" data-theme="slate" style="background:linear-gradient(135deg,#64748B,#475569);" onclick="applyTheme('slate')" title="Slate"></button>
+    <button class="theme-swatch" data-theme="lime" style="background:linear-gradient(135deg,#A3E635,#65A30D);" onclick="applyTheme('lime')" title="Lime"></button>
+  </div>
   <div class="role-switcher">
     <label>Viewing as</label>
     <select onchange="goToRole(this)">
@@ -52,7 +71,7 @@
       <div class="play-ring">
         <div class="play-core">
           <button class="play-btn">
-            <svg viewBox="0 0 24 24" width="28" height="28" fill="#7C3AED"><path d="M8 5v14l11-7z"/></svg>
+            <svg viewBox="0 0 24 24" width="28" height="28" style="fill:var(--primary);"><path d="M8 5v14l11-7z"/></svg>
           </button>
         </div>
       </div>
