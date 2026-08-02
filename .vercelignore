@@ -1,0 +1,8 @@
+.env
+.env.*
+mock
+docs
+specs
+.specify
+.agents
+.claude
