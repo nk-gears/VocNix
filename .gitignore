@@ -1,5 +1,57 @@
-.env
-.DS_Store
+# Dependencies
 node_modules
-.vercel
+/.pnp
+.pnp.js
+
+# Testing
+/coverage
+
+# Next.js build output
+/.next/
+/out/
+
+# Production artifacts
+/build
+
+# Local environment variables
 .env*.local
+.env
+.env*
+
+# Binary downloads
+/bin/
+livekit.zip
+supabase/.temp/
+
+# Python Virtual Environment
+.venv/
+__pycache__/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# OS generated files
+.DS_Store
+*.pem
+Thumbs.db
+.vercel
+
+# secrets
+infra/.*key*
+infra/.*credentials*
+infra/.digitalocean-key
+infra/.supakey
+infra/.supadb-key
+infra/.superadmin-credentials
+infra/.resend-email-key
+
+*.tsbuildinfo
+
+# Local persistent database file
+/data/
+
+# User uploads
+/public/uploads/
