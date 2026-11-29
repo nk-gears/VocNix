@@ -24,6 +24,7 @@ env:
 jobs:
   verify:
     name: Typecheck & Build
+    if: github.repository == 'nk-gears/VocNix'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -46,6 +47,7 @@ jobs:
 
   deploy:
     name: Deploy to Vercel
+    if: github.repository == 'nk-gears/VocNix'
     needs: verify
     runs-on: ubuntu-latest
     environment:
