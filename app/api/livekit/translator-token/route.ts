@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Repository } from '@/lib/db/repository';
+import { Repository, resolveEventTranslatorPassword, verifyEventTranslatorPassword } from '@/lib/db/repository';
 import { createTranslatorToken, getLiveKitConfig } from '@/lib/livekit/tokenService';
-import { Logger } from '@/lib/logger/logger';
+import { getSessionFromRequest } from '@/lib/auth/session';
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { secureRoomToken, translatorName } = body;
+    const { secureRoomToken, translatorName, translatorPassword, password } = body;
+    const providedPassword =
+      typeof translatorPassword === 'string'
+        ? translatorPassword.trim()
+        : typeof password === 'string'
+        ? password.trim()
+        : '';
 
     if (!secureRoomToken) {
       return NextResponse.json(
@@ -32,6 +38,50 @@ export async function POST(req: NextRequest) {
         { success: false, error: `This event has ${event.status}. Broadcasting is closed.` },
         { status: 403 }
       );
+    }
+
+    // 2b. Verify event-specific translator password for anonymous access
+    // Authenticated Super Admins or Organization Admins belonging to this event's org may bypass
+    const authSession = await getSessionFromRequest(req);
+    let isAuthorizedOrgHost = false;
+    if (authSession?.role === 'super_admin') {
+      isAuthorizedOrgHost = true;
+    } else if (authSession?.role === 'admin') {
+      const adminOrg = await Repository.getOrganizationForAdmin(authSession.userId, authSession.email);
+      if (adminOrg?.id === event.organization_id || authSession.organizationId === event.organization_id) {
+        isAuthorizedOrgHost = true;
+      }
+    }
+
+    if (!isAuthorizedOrgHost) {
+      const expectedPassword = resolveEventTranslatorPassword(event);
+      if (!providedPassword || !verifyEventTranslatorPassword(expectedPassword, providedPassword)) {
+        return NextResponse.json(
+          {
+            success: false,
+            requiresPassword: true,
+            invalidPassword: Boolean(providedPassword),
+            error: providedPassword
+              ? 'Incorrect translator password for this event. Please verify with your event organizer.'
+              : 'This event requires a translator password to join the broadcast booth.',
+            roomPreview: {
+              eventTitle: event.title,
+              languageName: language.language_name,
+              languageCode: language.language_code,
+              livekitRoomName: room.livekit_room_name,
+              useMono: event.use_mono !== false && (event as any).useMono !== false,
+              organization: organization
+                ? {
+                    id: organization.id,
+                    name: organization.name,
+                    logo_url: organization.logo_url,
+                  }
+                : null,
+            },
+          },
+          { status: 401 }
+        );
+      }
     }
 
     // 3. Enforce usage limits

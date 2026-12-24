@@ -108,15 +108,15 @@ VocNix uses sub-second WebRTC audio streaming:
   ```
 * **Run Super Admin Test Suite:**
   ```bash
-  node test_super_admin.mjs
+  node tests/test_super_admin.mjs
   ```
 * **Run Mono/Stereo Audio Bandwidth Test Suite:**
   ```bash
-  node test_mono_stereo_audio.mjs
+  node tests/test_mono_stereo_audio.mjs
   ```
 * **Run End-to-End Platform Tests:**
   ```bash
-  node test_e2e_platform.mjs
+  node tests/test_e2e_platform.mjs
   ```
 
 ---

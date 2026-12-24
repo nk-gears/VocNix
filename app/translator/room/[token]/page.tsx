@@ -28,9 +28,18 @@ import {
   Megaphone,
   Send,
   MessageSquare,
+  Lock,
+  Eye,
+  EyeOff,
+  Loader2,
+  ChevronDown,
+  ChevronUp,
+  Sliders,
+  Sun,
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { AudioService, AudioConnectionStatus, AnnouncementData } from '@/lib/audio/AudioService';
+import { AudioService, AudioConnectionStatus, AnnouncementData, MonoInputChannel } from '@/lib/audio/AudioService';
+import { useWakeLock, useMediaSession } from '@/lib/audio/useWakeLock';
 import { Mp3Recorder, RecordingState, Mp3RecordingResult } from '@/lib/audio/mp3Recorder';
 
 export default function TranslatorRoomPage() {
@@ -56,6 +65,21 @@ export default function TranslatorRoomPage() {
   const [livekitToken, setLivekitToken] = useState<string | null>(null);
   const [wsUrl, setWsUrl] = useState<string | null>(null);
 
+  // Anonymous Translator Access Password Gate
+  const [requiresPassword, setRequiresPassword] = useState(false);
+  const [roomPreview, setRoomPreview] = useState<{
+    eventTitle: string;
+    languageName: string;
+    languageCode: string;
+    livekitRoomName: string;
+    useMono?: boolean;
+    organization?: { id: string; name: string; logo_url?: string } | null;
+  } | null>(null);
+  const [accessPassword, setAccessPassword] = useState('');
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [verifyingPassword, setVerifyingPassword] = useState(false);
+  const [showAccessPassword, setShowAccessPassword] = useState(false);
+
   // Audience Link Share State
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -71,6 +95,17 @@ export default function TranslatorRoomPage() {
   // Devices
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+
+  // Advanced Audio Settings (USB Audio Interface L/R Fallback — collapsed by default)
+  const [showAdvancedAudio, setShowAdvancedAudio] = useState(false);
+  const [useUsbFallback, setUseUsbFallback] = useState(false);
+  const [monoInputChannel, setMonoInputChannel] = useState<MonoInputChannel>('left');
+  const [channelLevels, setChannelLevels] = useState<[number, number]>([0, 0]);
+  const [detectedInputChannels, setDetectedInputChannels] = useState<number>(1);
+  const [switchingAudioMode, setSwitchingAudioMode] = useState(false);
+  const [showNoSignalHint, setShowNoSignalHint] = useState(false);
+  const noSignalSinceRef = useRef<number | null>(null);
+  const audioLevelRef = useRef<number>(0);
 
   // Audio Recording (MP3) state
   const [recordingState, setRecordingState] = useState<RecordingState>('idle');
@@ -88,6 +123,17 @@ export default function TranslatorRoomPage() {
   const mp3RecorderRef = useRef<Mp3Recorder | null>(null);
   const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
+  // Keep mobile/tablet screen awake while translator session is active (live or paused)
+  const isTranslatorActive = broadcastState === 'live' || broadcastState === 'paused';
+  const { isActive: isWakeLockActive } = useWakeLock(isTranslatorActive);
+  useMediaSession({
+    enabled: isTranslatorActive,
+    title: roomData?.eventTitle ? `Broadcasting: ${roomData.eventTitle}` : 'VocNix Translator Broadcast',
+    artist: roomData?.languageName ? `${roomData.languageName} Translator` : 'Translator Booth',
+    album: roomData?.organization?.name || 'VocNix',
+    playbackState: broadcastState === 'live' ? 'playing' : 'paused',
+  });
+
   // Initialize AudioService and discover audio inputs
   useEffect(() => {
     const service = new AudioService({
@@ -97,10 +143,23 @@ export default function TranslatorRoomPage() {
           setListenerCount((prev) => Math.max(prev, count));
         }
       },
-      onAudioLevelChange: (level) => setAudioLevel(level),
+      onAudioLevelChange: (level) => {
+        audioLevelRef.current = level;
+        setAudioLevel(level);
+      },
+      onChannelLevelsChange: (levels) => setChannelLevels(levels),
+      onInputChannelsDetected: (channels) => setDetectedInputChannels(channels),
       onError: (err) => setError(err.message),
     });
     audioServiceRef.current = service;
+
+    // Restore preferred L/R channel for USB fallback (keep fallback OFF by default)
+    try {
+      const savedCh = localStorage.getItem('vocnix_mono_channel');
+      if (savedCh === 'left' || savedCh === 'right') {
+        setMonoInputChannel(savedCh);
+      }
+    } catch {}
 
     async function loadDevices() {
       try {
@@ -123,51 +182,104 @@ export default function TranslatorRoomPage() {
     };
   }, []);
 
-  // Fetch verified room information from backend
-  useEffect(() => {
-    async function verifyToken() {
-      if (!token) return;
-      try {
+  // Verify translator room token (with optional event-specific password for anonymous access)
+  const authenticateTranslatorRoom = async (passwordAttempt?: string, isManualSubmit = false) => {
+    if (!token) return;
+    try {
+      if (isManualSubmit) {
+        setVerifyingPassword(true);
+        setPasswordError(null);
+      } else {
         setLoading(true);
         setError(null);
+      }
 
-        const res = await fetch('/api/livekit/translator-token', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            secureRoomToken: token,
-            translatorName: 'Translator',
-          }),
-        });
+      const payload: Record<string, any> = {
+        secureRoomToken: token,
+        translatorName: 'Translator',
+      };
+      if (passwordAttempt && passwordAttempt.trim()) {
+        payload.translatorPassword = passwordAttempt.trim();
+      }
 
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-          setError(data.error || 'Failed to authenticate translator session');
+      const res = await fetch('/api/livekit/translator-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        if (data.requiresPassword) {
+          setRequiresPassword(true);
+          if (data.roomPreview) {
+            setRoomPreview(data.roomPreview);
+          }
+          if (typeof window !== 'undefined' && passwordAttempt) {
+            sessionStorage.removeItem(`vocnix_trn_pass_${token}`);
+          }
+          if (isManualSubmit || data.invalidPassword) {
+            setPasswordError(data.error || 'Incorrect translator password.');
+          }
           setLoading(false);
+          setVerifyingPassword(false);
           return;
         }
-
-        setRoomData(data.room);
-        setSessionId(data.sessionId);
-        setLivekitToken(data.token);
-        setWsUrl(data.wsUrl);
-
-        if (data.room?.startedAt) {
-          const startedMs = new Date(data.room.startedAt).getTime();
-          const elapsed = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
-          if (elapsed < 12 * 3600) {
-            setElapsedSeconds(elapsed);
-          }
-        }
-
+        setError(data.error || 'Failed to authenticate translator session');
         setLoading(false);
-      } catch (err: any) {
+        setVerifyingPassword(false);
+        return;
+      }
+
+      if (typeof window !== 'undefined' && passwordAttempt && passwordAttempt.trim()) {
+        sessionStorage.setItem(`vocnix_trn_pass_${token}`, passwordAttempt.trim());
+      }
+
+      setRequiresPassword(false);
+      setPasswordError(null);
+      setRoomData(data.room);
+      setSessionId(data.sessionId);
+      setLivekitToken(data.token);
+      setWsUrl(data.wsUrl);
+
+      if (data.room?.startedAt) {
+        const startedMs = new Date(data.room.startedAt).getTime();
+        const elapsed = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
+        if (elapsed < 12 * 3600) {
+          setElapsedSeconds(elapsed);
+        }
+      }
+
+      setLoading(false);
+      setVerifyingPassword(false);
+    } catch (err: any) {
+      if (isManualSubmit) {
+        setPasswordError(err.message || 'Network error verifying password');
+        setVerifyingPassword(false);
+      } else {
         setError(err.message || 'Network error authenticating room');
         setLoading(false);
       }
     }
-    verifyToken();
+  };
+
+  // Fetch verified room information from backend
+  useEffect(() => {
+    const savedPass =
+      typeof window !== 'undefined' && token
+        ? sessionStorage.getItem(`vocnix_trn_pass_${token}`) || undefined
+        : undefined;
+    authenticateTranslatorRoom(savedPass, false);
   }, [token]);
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessPassword.trim()) {
+      setPasswordError('Please enter the event translator password.');
+      return;
+    }
+    await authenticateTranslatorRoom(accessPassword.trim(), true);
+  };
 
   // Authoritative elapsed time counter
   useEffect(() => {
@@ -327,6 +439,72 @@ export default function TranslatorRoomPage() {
   // ==========================================================
   // TRANSLATOR CONTROLS
   // ==========================================================
+  // Detect sustained zero/near-zero signal during standard Mono broadcast to surface USB L/R fallback hint
+  useEffect(() => {
+    const isStandardMonoLive =
+      broadcastState === 'live' &&
+      connectionStatus === 'connected' &&
+      roomData?.useMono !== false &&
+      !useUsbFallback;
+
+    if (!isStandardMonoLive) {
+      noSignalSinceRef.current = null;
+      setShowNoSignalHint(false);
+      return;
+    }
+
+    const checker = setInterval(() => {
+      if (audioLevelRef.current > 0.015) {
+        noSignalSinceRef.current = null;
+        setShowNoSignalHint(false);
+        return;
+      }
+      if (noSignalSinceRef.current === null) {
+        noSignalSinceRef.current = Date.now();
+      } else if (Date.now() - noSignalSinceRef.current >= 4000) {
+        setShowNoSignalHint(true);
+      }
+    }, 500);
+
+    return () => clearInterval(checker);
+  }, [broadcastState, connectionStatus, roomData?.useMono, useUsbFallback]);
+
+  const handleToggleUsbFallback = async (enabled: boolean) => {
+    setUseUsbFallback(enabled);
+    setShowNoSignalHint(false);
+    if (!enabled) {
+      setChannelLevels([0, 0]);
+    }
+    if (!audioServiceRef.current) return;
+    if (broadcastState === 'live' || broadcastState === 'paused') {
+      setSwitchingAudioMode(true);
+      setError(null);
+      try {
+        await audioServiceRef.current.switchTranslatorCaptureMode({
+          useUsbInterfaceFallback: enabled,
+          monoChannel: monoInputChannel,
+          audioDeviceId: selectedDeviceId || undefined,
+          useMono: roomData?.useMono !== false,
+        });
+      } catch (err: any) {
+        setUseUsbFallback(!enabled);
+        setError(err.message || 'Failed to switch audio capture mode');
+      } finally {
+        setSwitchingAudioMode(false);
+      }
+    }
+  };
+
+  const handleSelectMonoChannel = (channel: MonoInputChannel) => {
+    setMonoInputChannel(channel);
+    try {
+      localStorage.setItem('vocnix_mono_channel', channel);
+    } catch {}
+    if (audioServiceRef.current && useUsbFallback) {
+      audioServiceRef.current.setMonoChannel(channel);
+    }
+  };
+
   const handleStartBroadcast = async () => {
     if (!wsUrl || !livekitToken || !audioServiceRef.current) {
       setError('Audio connection parameters not ready.');
@@ -349,6 +527,8 @@ export default function TranslatorRoomPage() {
         token: livekitToken,
         audioDeviceId: selectedDeviceId || undefined,
         useMono: roomData?.useMono !== false,
+        useUsbInterfaceFallback: useUsbFallback,
+        monoChannel: monoInputChannel,
       });
       setBroadcastState('live');
       if (sessionId) {
@@ -542,6 +722,100 @@ export default function TranslatorRoomPage() {
     );
   }
 
+  if (requiresPassword && !roomData) {
+    return (
+      <div className="max-w-md mx-auto my-12 sm:my-16 px-4">
+        <div className="p-7 sm:p-8 bg-slate-900/95 border border-emerald-500/30 rounded-3xl shadow-2xl space-y-6">
+          <div className="text-center space-y-3">
+            {roomPreview?.organization?.logo_url ? (
+              <div className="w-14 h-14 rounded-2xl bg-slate-950 border border-slate-800 p-2 flex items-center justify-center overflow-hidden mx-auto shadow-lg">
+                <img
+                  src={roomPreview.organization.logo_url}
+                  alt={roomPreview.organization.name || 'Organization Logo'}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            ) : (
+              <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto text-emerald-400">
+                <Lock className="w-7 h-7" />
+              </div>
+            )}
+            <div className="space-y-1">
+              <div className="inline-flex items-center space-x-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 rounded-full">
+                <Radio className="w-3 h-3" />
+                <span>{roomPreview?.organization?.name || 'Translator Booth'}</span>
+              </div>
+              <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                {roomPreview?.eventTitle || 'Translator Access Required'}
+              </h2>
+              {roomPreview?.languageName && (
+                <p className="text-xs text-slate-400">
+                  Channel: <strong className="text-emerald-400">{roomPreview.languageName}</strong>
+                </p>
+              )}
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-400 text-center leading-relaxed">
+            Enter the event&apos;s translator password shared by your organizer to unlock this broadcast booth.
+          </p>
+
+          {passwordError && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 flex items-start space-x-2 text-red-200 text-xs">
+              <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
+              <span>{passwordError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handlePasswordSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-300 block">
+                Event Translator Password
+              </label>
+              <div className="relative">
+                <input
+                  type={showAccessPassword ? 'text' : 'password'}
+                  required
+                  autoFocus
+                  placeholder="e.g. VNX-A1B2C3"
+                  value={accessPassword}
+                  onChange={(e) => setAccessPassword(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 pr-11 text-sm font-mono text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAccessPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 transition"
+                  title={showAccessPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showAccessPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={verifyingPassword || !accessPassword.trim()}
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center space-x-2 transition shadow-lg shadow-emerald-500/20"
+            >
+              {verifyingPassword ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Verifying...</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-4 h-4" />
+                  <span>Unlock Translator Booth</span>
+                </>
+              )}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   if (error && !roomData) {
     return (
       <div className="max-w-md mx-auto my-16 p-8 bg-slate-900/90 border border-red-500/30 rounded-2xl text-center space-y-4">
@@ -631,6 +905,16 @@ export default function TranslatorRoomPage() {
             <Radio className="w-3.5 h-3.5 text-emerald-400" />
             <span>{roomData?.useMono !== false ? 'Mono (Bandwidth Saver)' : 'Stereo (Full)'}</span>
           </div>
+
+          {isWakeLockActive && (
+            <div
+              className="px-3 py-1.5 rounded-xl text-xs font-medium border flex items-center space-x-1.5 bg-amber-500/10 border-amber-500/30 text-amber-300"
+              title="Screen Wake Lock is active to prevent idle display timeout during broadcast"
+            >
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <span>Screen Awake</span>
+            </div>
+          )}
 
           <div
             className={`px-4 py-2 rounded-xl text-xs font-bold tracking-wider uppercase flex items-center space-x-2 border ${
@@ -749,6 +1033,148 @@ export default function TranslatorRoomPage() {
                 style={{ width: `${Math.min(100, Math.round(audioLevel * 100))}%` }}
               />
             </div>
+
+            {showNoSignalHint && !showAdvancedAudio && (
+              <div className="mt-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
+                <div className="flex items-start space-x-2">
+                  <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                  <span>
+                    No mic signal detected on standard Mono. If you are using a USB audio interface or mixer, try the Left / Right input fallback.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedAudio(true)}
+                  className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-semibold whitespace-nowrap transition flex-shrink-0"
+                >
+                  Open Advanced Settings
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Collapsible Advanced Audio Settings (USB Interface L/R Fallback) */}
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedAudio((prev) => !prev)}
+              className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-slate-300 hover:bg-slate-900/60 transition"
+            >
+              <span className="flex items-center space-x-2">
+                <Sliders className="w-3.5 h-3.5 text-slate-400" />
+                <span>Advanced Audio Settings</span>
+                {useUsbFallback && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    USB L/R Active ({monoInputChannel === 'left' ? 'L' : 'R'})
+                  </span>
+                )}
+              </span>
+              {showAdvancedAudio ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            {showAdvancedAudio && (
+              <div className="px-4 pb-4 pt-3 border-t border-slate-800/80 space-y-4 text-xs">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="font-semibold text-slate-200 flex items-center space-x-2">
+                      <span>USB Audio Interface Fallback (L/R Routing)</span>
+                      {switchingAudioMode && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />}
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Enable only if standard Mono picks up no signal from your USB interface or soundboard mixer. Disables browser echo cancellation so Left and Right channels stay discrete.
+                    </p>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer flex-shrink-0 mt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={useUsbFallback}
+                      disabled={switchingAudioMode}
+                      onChange={(e) => handleToggleUsbFallback(e.target.checked)}
+                      className="sr-only peer"
+                    />
+                    <div className="w-10 h-5 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500"></div>
+                  </label>
+                </div>
+
+                {useUsbFallback && (
+                  <div className="space-y-3 pt-2 border-t border-slate-800/70">
+                    {roomData?.useMono !== false && (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <span className="text-slate-300 font-medium">
+                          Mono Input Channel {detectedInputChannels > 0 ? `(${detectedInputChannels} ch detected)` : ''}
+                        </span>
+                        <div className="inline-flex rounded-lg overflow-hidden border border-slate-700 bg-slate-900">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectMonoChannel('left')}
+                            className={`px-3.5 py-1.5 text-xs font-semibold transition ${
+                              monoInputChannel === 'left'
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            Left (Ch 1)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectMonoChannel('right')}
+                            className={`px-3.5 py-1.5 text-xs font-semibold transition ${
+                              monoInputChannel === 'right'
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            Right (Ch 2)
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Dual Left / Right RMS Meters */}
+                    <div className="space-y-2 bg-slate-900/70 p-3 rounded-lg border border-slate-800">
+                      <div className="flex items-center space-x-2">
+                        <span className={`w-4 font-mono font-bold ${monoInputChannel === 'left' || roomData?.useMono === false ? 'text-emerald-400' : 'text-slate-500'}`}>
+                          L
+                        </span>
+                        <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-75 ${monoInputChannel === 'left' || roomData?.useMono === false ? 'bg-emerald-400' : 'bg-slate-500'}`}
+                            style={{ width: `${Math.min(100, Math.round(channelLevels[0] * 100))}%` }}
+                          />
+                        </div>
+                        <span className="w-8 text-right font-mono text-[10px] text-slate-400">
+                          {Math.round(channelLevels[0] * 100)}%
+                        </span>
+                      </div>
+
+                      <div className="flex items-center space-x-2">
+                        <span className={`w-4 font-mono font-bold ${monoInputChannel === 'right' || roomData?.useMono === false ? 'text-emerald-400' : 'text-slate-500'}`}>
+                          R
+                        </span>
+                        <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-75 ${monoInputChannel === 'right' || roomData?.useMono === false ? 'bg-emerald-400' : 'bg-slate-500'}`}
+                            style={{ width: `${Math.min(100, Math.round(channelLevels[1] * 100))}%` }}
+                          />
+                        </div>
+                        <span className="w-8 text-right font-mono text-[10px] text-slate-400">
+                          {Math.round(channelLevels[1] * 100)}%
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 pt-0.5">
+                        {roomData?.useMono !== false
+                          ? 'Watch which bar moves when you speak, then select Left or Right. Switching L/R is instant without dropping your broadcast.'
+                          : 'Stereo event mode preserves both Left and Right channels separately.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

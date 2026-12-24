@@ -42,6 +42,8 @@ export interface Plan {
   events_per_day_label?: string;
   key_capabilities?: string;
   audience_support_note?: string;
+  is_unlimited?: boolean;
+  isUnlimited?: boolean;
   additional_duration_rate?: {
     block_minutes: number;
     price_inr: number;
@@ -105,6 +107,8 @@ export interface Event {
   isDemo?: boolean;
   use_mono?: boolean;
   useMono?: boolean;
+  translator_password?: string;
+  translatorPassword?: string;
   created_at: string;
   updated_at: string;
 }

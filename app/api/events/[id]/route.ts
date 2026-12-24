@@ -16,6 +16,18 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   try {
     const body = await req.json();
+    const rawPass =
+      typeof body.translator_password === 'string'
+        ? body.translator_password.trim()
+        : typeof body.translatorPassword === 'string'
+        ? body.translatorPassword.trim()
+        : undefined;
+    if (rawPass !== undefined && rawPass.length > 0 && rawPass.length < 4) {
+      return NextResponse.json(
+        { success: false, error: 'Translator password must be at least 4 characters (or leave blank to revert to default).' },
+        { status: 400 }
+      );
+    }
     const updated = await Repository.editEvent(params.id, body);
     if (!updated) {
       return NextResponse.json({ success: false, error: 'Event not found' }, { status: 404 });

@@ -823,7 +823,10 @@ export default function SuperAdminPage() {
             <tbody className="divide-y divide-slate-800/50">
               {filteredOrgs.map((org) => {
                 const isSuspended = org.status === 'suspended';
-                const usagePercent = Math.min(100, Math.round((org.usedMinutes / org.quotaMinutes) * 100));
+                const isUnlimitedOrg = Boolean(org.isUnlimited || org.plan_slug === 'always-free' || org.quotaMinutes === 0);
+                const usagePercent = isUnlimitedOrg
+                  ? 0
+                  : Math.min(100, Math.round((org.usedMinutes / org.quotaMinutes) * 100));
 
                 return (
                   <tr key={org.id} className="hover:bg-slate-950/40 transition">
@@ -908,9 +911,13 @@ export default function SuperAdminPage() {
                     <td>
                       <div className="flex items-center space-x-1.5">
                         <span className="font-mono text-slate-200 font-bold">
-                          {org.usedMinutes}m / {org.quotaMinutes}m
+                          {org.usedMinutes}m / {isUnlimitedOrg ? 'Unlimited' : `${org.quotaMinutes}m`}
                         </span>
-                        {org.usedMinutes >= org.quotaMinutes ? (
+                        {isUnlimitedOrg ? (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            ∞ Free
+                          </span>
+                        ) : org.usedMinutes >= org.quotaMinutes ? (
                           <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-red-500/20 text-red-400 border border-red-500/30 animate-pulse">
                             Exceeded
                           </span>
@@ -922,8 +929,8 @@ export default function SuperAdminPage() {
                       </div>
                       <div className="w-24 h-1 bg-slate-800 rounded-full mt-1 overflow-hidden">
                         <div
-                          className={`h-full ${usagePercent >= 100 ? 'bg-red-500' : usagePercent > 80 ? 'bg-amber-400' : 'bg-emerald-500'}`}
-                          style={{ width: `${usagePercent}%` }}
+                          className={`h-full ${isUnlimitedOrg ? 'bg-emerald-500' : usagePercent >= 100 ? 'bg-red-500' : usagePercent > 80 ? 'bg-amber-400' : 'bg-emerald-500'}`}
+                          style={{ width: isUnlimitedOrg ? '100%' : `${usagePercent}%` }}
                         />
                       </div>
                       <div className="mt-1">
@@ -989,7 +996,7 @@ export default function SuperAdminPage() {
                           disabled={updatingOrgId === org.id}
                           title={`Explicitly reset recorded usage for ${org.name} to 0m`}
                           className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition flex items-center space-x-1 cursor-pointer ${
-                            org.usedMinutes >= org.quotaMinutes
+                            !isUnlimitedOrg && org.usedMinutes >= org.quotaMinutes
                               ? 'bg-red-500/20 hover:bg-red-500/30 text-red-300 border-red-500/50 shadow-sm shadow-red-500/20 animate-pulse'
                               : 'bg-slate-800 hover:bg-slate-700 text-amber-400 hover:text-amber-300 border-slate-700'
                           }`}
@@ -1388,9 +1395,13 @@ export default function SuperAdminPage() {
                     <div className="text-xs font-semibold text-slate-200 flex items-center space-x-2">
                       <span>Platform Usage:</span>
                       <span className="font-mono text-amber-400 font-bold">
-                        {editingOrg.usedMinutes || 0}m / {editingOrg.quotaMinutes || 120}m
+                        {editingOrg.usedMinutes || 0}m / {(editingOrg.isUnlimited || editingOrg.plan_slug === 'always-free' || editingOrg.quotaMinutes === 0) ? 'Unlimited' : `${editingOrg.quotaMinutes || 120}m`}
                       </span>
-                      {editingOrg.usedMinutes >= (editingOrg.quotaMinutes || 120) ? (
+                      {(editingOrg.isUnlimited || editingOrg.plan_slug === 'always-free' || editingOrg.quotaMinutes === 0) ? (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                          Unlimited (Always Free)
+                        </span>
+                      ) : editingOrg.usedMinutes >= (editingOrg.quotaMinutes || 120) ? (
                         <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-red-500/20 text-red-400 border border-red-500/30">
                           Limit Exceeded
                         </span>
@@ -1591,7 +1602,7 @@ export default function SuperAdminPage() {
                     >
                       {plans.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} ({p.includedMinutes} min quota)
+                          {p.name} ({p.isUnlimited || p.slug === 'always-free' || p.monthly_minute_quota === 0 ? 'Unlimited' : `${p.monthly_minute_quota} min quota`})
                         </option>
                       ))}
                     </select>

@@ -28,6 +28,8 @@ import {
   Search,
   Filter,
   Eye,
+  EyeOff,
+  KeyRound,
   CheckCircle2,
   Zap,
   Info,
@@ -35,19 +37,51 @@ import {
   ShieldAlert,
   Mail,
   Send,
+  QrCode,
 
 } from 'lucide-react';
+import QRCodeModal from '@/components/QRCodeModal';
+import { buildCommonAudiencePath } from '@/lib/utils/event-links';
 
-const COMMON_LANGUAGES = [
-  { code: 'ta', name: 'Tamil' },
+const INDIAN_LANGUAGES = [
+  { code: 'as', name: 'Assamese' },
+  { code: 'bn', name: 'Bengali' },
+  { code: 'brx', name: 'Bodo' },
+  { code: 'doi', name: 'Dogri' },
+  { code: 'gu', name: 'Gujarati' },
   { code: 'hi', name: 'Hindi' },
-  { code: 'fr', name: 'French' },
-  { code: 'es', name: 'Spanish' },
-  { code: 'de', name: 'German' },
-  { code: 'ar', name: 'Arabic' },
-  { code: 'ja', name: 'Japanese' },
-  { code: 'zh', name: 'Mandarin' },
+  { code: 'kn', name: 'Kannada' },
+  { code: 'ks', name: 'Kashmiri' },
+  { code: 'kok', name: 'Konkani' },
+  { code: 'mai', name: 'Maithili' },
+  { code: 'ml', name: 'Malayalam' },
+  { code: 'mni', name: 'Manipuri (Meitei)' },
+  { code: 'mr', name: 'Marathi' },
+  { code: 'ne', name: 'Nepali' },
+  { code: 'or', name: 'Odia' },
+  { code: 'pa', name: 'Punjabi' },
+  { code: 'sa', name: 'Sanskrit' },
+  { code: 'sat', name: 'Santali' },
+  { code: 'sd', name: 'Sindhi' },
+  { code: 'ta', name: 'Tamil' },
+  { code: 'te', name: 'Telugu' },
+  { code: 'ur', name: 'Urdu' },
 ];
+
+const INTERNATIONAL_LANGUAGES = [
+  { code: 'ar', name: 'Arabic' },
+  { code: 'en', name: 'English' },
+  { code: 'fr', name: 'French' },
+  { code: 'de', name: 'German' },
+  { code: 'ja', name: 'Japanese' },
+  { code: 'ko', name: 'Korean' },
+  { code: 'zh', name: 'Mandarin' },
+  { code: 'pt', name: 'Portuguese' },
+  { code: 'ru', name: 'Russian' },
+  { code: 'es', name: 'Spanish' },
+];
+
+const COMMON_LANGUAGES = [...INDIAN_LANGUAGES, ...INTERNATIONAL_LANGUAGES];
 
 
 const Upload = ({ className = 'w-4 h-4' }: { className?: string }) => (
@@ -94,6 +128,7 @@ export default function DashboardPage() {
   const [newEventTitle, setNewEventTitle] = useState('');
   const [newEventDesc, setNewEventDesc] = useState('');
   const [newEventUseMono, setNewEventUseMono] = useState(true);
+  const [newEventTranslatorPassword, setNewEventTranslatorPassword] = useState('');
   const [selectedLanguages, setSelectedLanguages] = useState<Array<{ code: string; name: string }>>([
     { code: 'ta', name: 'Tamil' },
     { code: 'hi', name: 'Hindi' },
@@ -106,6 +141,13 @@ export default function DashboardPage() {
   const [editDesc, setEditDesc] = useState('');
   const [editStatus, setEditStatus] = useState<string>('scheduled');
   const [editUseMono, setEditUseMono] = useState(true);
+  const [editTranslatorPassword, setEditTranslatorPassword] = useState('');
+  const [revealedEventPasswords, setRevealedEventPasswords] = useState<Record<string, boolean>>({});
+  const [commonQrModal, setCommonQrModal] = useState<{ isOpen: boolean; url: string; title: string }>({
+    isOpen: false,
+    url: '',
+    title: '',
+  });
   const [newLangCode, setNewLangCode] = useState('');
   const [newLangName, setNewLangName] = useState('');
 
@@ -385,6 +427,7 @@ export default function DashboardPage() {
           scheduled_start: new Date().toISOString(),
           languages: selectedLanguages,
           use_mono: newEventUseMono,
+          translator_password: newEventTranslatorPassword.trim() || undefined,
         }),
       });
 
@@ -419,6 +462,7 @@ export default function DashboardPage() {
       setNewEventTitle('');
       setNewEventDesc('');
       setNewEventUseMono(true);
+      setNewEventTranslatorPassword('');
       setIsCreateModalOpen(false);
       setCreatingEvent(false);
       fetchDashboardData();
@@ -435,6 +479,7 @@ export default function DashboardPage() {
     setEditDesc(event.description || '');
     setEditStatus(event.status);
     setEditUseMono(event.use_mono !== false && event.useMono !== false);
+    setEditTranslatorPassword(event.translator_password || event.translatorPassword || '');
   };
 
   const handleSaveEditEvent = async (e: React.FormEvent) => {
@@ -450,6 +495,8 @@ export default function DashboardPage() {
           description: editDesc.trim(),
           status: editStatus,
           use_mono: editUseMono,
+          useMono: editUseMono,
+          translator_password: editTranslatorPassword.trim(),
         }),
       });
       const data = await res.json();
@@ -752,7 +799,12 @@ export default function DashboardPage() {
     return `${m}m ${s.toString().padStart(2, '0')}s`;
   };
 
-  const quotaPercent = stats && stats.quotaMinutes
+  const isUnlimitedPlanActive = Boolean(
+    stats?.isUnlimited || stats?.planName?.toLowerCase().includes('always free')
+  );
+  const quotaPercent = isUnlimitedPlanActive
+    ? 0
+    : stats && stats.quotaMinutes
     ? Math.min(100, Math.round((displayUsedMinutes / stats.quotaMinutes) * 100))
     : 0;
 
@@ -994,12 +1046,14 @@ export default function DashboardPage() {
           </div>
           <div className="text-3xl font-black text-white">
             {displayUsedMinutes}
-            <span className="text-sm font-normal text-slate-400"> / {stats?.quotaMinutes || 120}m</span>
+            <span className="text-sm font-normal text-slate-400">
+              {isUnlimitedPlanActive ? ' / Unlimited' : ` / ${stats?.quotaMinutes || 120}m`}
+            </span>
           </div>
           <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
             <div
-              className={`h-full ${quotaPercent > 90 ? 'bg-red-500' : 'bg-amber-400'}`}
-              style={{ width: `${quotaPercent}%` }}
+              className={`h-full ${isUnlimitedPlanActive ? 'bg-emerald-500' : quotaPercent > 90 ? 'bg-red-500' : 'bg-amber-400'}`}
+              style={{ width: isUnlimitedPlanActive ? '100%' : `${quotaPercent}%` }}
             />
           </div>
           <div className="text-[11px] text-slate-400 flex items-center justify-between pt-0.5">
@@ -1157,13 +1211,107 @@ export default function DashboardPage() {
                         {event.description && (
                           <p className="text-xs text-slate-400 mt-1">{event.description}</p>
                         )}
-                        <div className="text-[11px] font-mono text-slate-500 mt-1">
-                          ID: {event.id} • Created: {new Date(event.created_at).toLocaleDateString()}
+                        <div className="text-[11px] font-mono text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span>ID: {event.id} • Created: {new Date(event.created_at).toLocaleDateString()}</span>
+                          {(event.translator_password || event.translatorPassword) && (() => {
+                            const passValue = event.translator_password || event.translatorPassword;
+                            const isRevealed = Boolean(revealedEventPasswords[event.id]);
+                            return (
+                              <span className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-amber-300">
+                                <KeyRound className="w-3 h-3 text-amber-400" />
+                                <span className="text-slate-400 font-sans">Translator Pass:</span>
+                                <span className="font-mono font-bold text-amber-300">
+                                  {isRevealed ? passValue : '••••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRevealedEventPasswords((prev) => ({
+                                      ...prev,
+                                      [event.id]: !prev[event.id],
+                                    }))
+                                  }
+                                  className="text-slate-400 hover:text-white transition"
+                                  title={isRevealed ? 'Hide password' : 'Show password'}
+                                >
+                                  {isRevealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy(passValue, `pass-${event.id}`)}
+                                  className="text-slate-400 hover:text-emerald-400 transition"
+                                  title="Copy Translator Password"
+                                >
+                                  {copiedToken === `pass-${event.id}` ? (
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </span>
+                            );
+                          })()}
                         </div>
                       </div>
 
-                      {/* Action buttons: Edit, QR Code, Copy Link, Open, Delete */}
+                      {/* Action buttons: Common Audience Link, QR Code, Edit, Delete */}
                       <div className="flex flex-wrap items-center gap-2">
+                        {(() => {
+                          const commonPath = buildCommonAudiencePath(event);
+                          const commonUrl =
+                            typeof window !== 'undefined'
+                              ? `${window.location.origin}${commonPath}`
+                              : commonPath;
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(commonUrl, `common-${event.id}`)}
+                                title={`Copy common audience link: ${commonUrl}`}
+                                className="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold rounded-lg border border-emerald-500/30 flex items-center space-x-1.5 transition active:scale-95"
+                              >
+                                {copiedToken === `common-${event.id}` ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>Copied Event Link!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>Common Audience Link</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCommonQrModal({
+                                    isOpen: true,
+                                    url: commonUrl,
+                                    title: event.title,
+                                  })
+                                }
+                                title="Show QR Code for Common Audience Link"
+                                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs font-semibold rounded-lg border border-slate-700 flex items-center space-x-1 transition"
+                              >
+                                <QrCode className="w-3.5 h-3.5" />
+                                <span>QR</span>
+                              </button>
+
+                              <a
+                                href={commonUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Preview Common Audience Language Selector"
+                                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700 transition"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </>
+                          );
+                        })()}
+
                         <button
                           onClick={() => openEditModal(event)}
                           className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-lg border border-slate-700 flex items-center space-x-1.5 transition"
@@ -1404,12 +1552,16 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {/* 4-Column Responsive Subscription Plans Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+            {/* Responsive Subscription Plans Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-5">
               {plans.map((p) => {
-                const isCurrent =
-                  stats?.planName?.toLowerCase().includes(p.slug.toLowerCase()) ||
-                  stats?.planName?.toLowerCase().includes(p.name.toLowerCase());
+                const activePlanLower = (stats?.planName || '').toLowerCase();
+                const isAlwaysFree = p.slug === 'always-free';
+                const isCurrent = isAlwaysFree
+                  ? activePlanLower.includes('always free')
+                  : p.slug === 'free'
+                  ? activePlanLower.includes('free') && !activePlanLower.includes('always free')
+                  : activePlanLower.includes(p.name.toLowerCase()) || activePlanLower.includes(p.slug.toLowerCase());
 
                 const isFree = p.slug === 'free';
                 const isPro = p.slug === 'pro';
@@ -1428,6 +1580,8 @@ export default function DashboardPage() {
                     className={`rounded-2xl border p-5 flex flex-col justify-between transition-all duration-200 relative ${
                       isCurrent
                         ? 'bg-slate-900/90 border-emerald-500/50 shadow-lg shadow-emerald-500/10 ring-1 ring-emerald-500/30'
+                        : isAlwaysFree
+                        ? 'bg-slate-900/70 border-cyan-500/40 hover:border-cyan-500/60 hover:shadow-lg hover:shadow-cyan-500/5'
                         : isProPlus
                         ? 'bg-slate-900/70 border-amber-500/40 hover:border-amber-500/60 hover:shadow-lg hover:shadow-amber-500/5'
                         : isPayAsYouGo
@@ -1440,7 +1594,9 @@ export default function DashboardPage() {
                       <div className="flex items-center justify-between">
                         <span
                           className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
-                            isFree
+                            isAlwaysFree
+                              ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                              : isFree
                               ? 'bg-slate-800 text-slate-300 border-slate-700'
                               : isPro
                               ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
@@ -1449,7 +1605,7 @@ export default function DashboardPage() {
                               : 'bg-purple-500/15 text-purple-300 border-purple-500/30'
                           }`}
                         >
-                          {isFree ? 'Free Starter' : isPro ? 'Professional' : isProPlus ? 'Enterprise • Top Scale' : 'Flexible Pass'}
+                          {isAlwaysFree ? 'Unrestricted • Lifetime' : isFree ? 'Free Starter' : isPro ? 'Professional' : isProPlus ? 'Enterprise • Top Scale' : 'Flexible Pass'}
                         </span>
 
                         {isCurrent && (
@@ -1465,10 +1621,10 @@ export default function DashboardPage() {
                         <h3 className="text-lg font-extrabold text-white tracking-tight">{p.name}</h3>
                         <div className="mt-2 flex items-baseline space-x-1">
                           <span className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                            {isFree ? 'Free' : isPro ? '₹2,000' : isProPlus ? '₹4,000' : '₹2,500'}
+                            {isAlwaysFree ? '₹0' : isFree ? 'Free' : isPro ? '₹2,000' : isProPlus ? '₹4,000' : '₹2,500'}
                           </span>
                           <span className="text-xs text-slate-400 font-medium">
-                            {isFree ? '/ 3 months' : isPro ? '/ month' : isProPlus ? '/ month' : '/ event'}
+                            {isAlwaysFree ? '/ lifetime' : isFree ? '/ 3 months' : isPro ? '/ month' : isProPlus ? '/ month' : '/ event'}
                           </span>
                         </div>
                       </div>
@@ -1481,7 +1637,9 @@ export default function DashboardPage() {
                           <div>
                             <span className="text-slate-400">Duration: </span>
                             <span className="font-semibold text-white">
-                              {isFree
+                              {isAlwaysFree
+                                ? 'Unlimited (No restrictions)'
+                                : isFree
                                 ? 'Max 60 mins per event'
                                 : isPro
                                 ? 'Max 120 mins per event'
@@ -1498,7 +1656,7 @@ export default function DashboardPage() {
                           <div>
                             <span className="text-slate-400">Audience Limit: </span>
                             <strong className="font-bold text-white">
-                              {isFree ? '50 members' : isPro ? '100 members' : '1,000 members'}
+                              {isAlwaysFree ? 'Unlimited' : isFree ? '50 members' : isPro ? '100 members' : '1,000 members'}
                             </strong>
                             <span className="text-slate-400"> per event</span>
                           </div>
@@ -1510,7 +1668,7 @@ export default function DashboardPage() {
                           <div>
                             <span className="text-slate-400">Translators: </span>
                             <strong className="font-bold text-white">
-                              {isFree ? 'Max 2' : isPro ? 'Max 5' : 'Max 10'}
+                              {isAlwaysFree ? 'Unlimited' : isFree ? 'Max 2' : isPro ? 'Max 5' : 'Max 10'}
                             </strong>
                             <span className="text-slate-400"> translators</span>
                           </div>
@@ -1522,7 +1680,7 @@ export default function DashboardPage() {
                           <div>
                             <span className="text-slate-400">Languages: </span>
                             <span className="font-semibold text-white">
-                              {isFree ? 'Max 2 languages' : 'Multiple languages'}
+                              {isAlwaysFree ? 'Unlimited languages' : isFree ? 'Max 2 languages' : 'Multiple languages'}
                             </span>
                           </div>
                         </div>
@@ -1589,10 +1747,12 @@ export default function DashboardPage() {
                     <div className="pt-5 mt-4 border-t border-slate-800">
                       <button
                         onClick={() => handleUpgradePlan(p.slug)}
-                        disabled={isCurrent}
+                        disabled={isCurrent || isAlwaysFree}
                         className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 ${
                           isCurrent
                             ? 'bg-slate-800/80 text-slate-400 border border-slate-700/80 cursor-default'
+                            : isAlwaysFree
+                            ? 'bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 cursor-not-allowed'
                             : isProPlus
                             ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-lg shadow-amber-500/20'
                             : isPayAsYouGo
@@ -1607,6 +1767,8 @@ export default function DashboardPage() {
                             <Check className="w-3.5 h-3.5 text-emerald-400" />
                             <span>Current Plan</span>
                           </>
+                        ) : isAlwaysFree ? (
+                          <span>Super Admin Assigned</span>
                         ) : isFree ? (
                           <span>Select Free Plan</span>
                         ) : isPro ? (
@@ -1878,30 +2040,99 @@ export default function DashboardPage() {
                 </label>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-300">
-                  Dynamic Translation Languages * (Select at least 1)
+              {/* Event-Specific Translator Default Password */}
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-300 flex items-center justify-between">
+                  <span className="flex items-center space-x-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Translator Access Password</span>
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-normal">Optional · Auto-generated if blank</span>
                 </label>
-                <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-                  {COMMON_LANGUAGES.map((lang) => {
-                    const isSelected = selectedLanguages.some((l) => l.code === lang.code);
-                    return (
-                      <button
-                        type="button"
+                <input
+                  type="text"
+                  placeholder="Leave blank to auto-generate (e.g. VNX-A1B2C3)"
+                  value={newEventTranslatorPassword}
+                  onChange={(e) => setNewEventTranslatorPassword(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                />
+                <p className="text-[10px] text-slate-500">
+                  Required when translators open the booth link anonymously without an Admin session.
+                </p>
+              </div>
+
+              <div className="space-y-2.5">
+                <label className="text-xs font-semibold text-slate-300 flex items-center justify-between">
+                  <span>Dynamic Translation Languages * (Select at least 1)</span>
+                  <span className="text-[10px] font-mono text-emerald-400">{selectedLanguages.length} selected</span>
+                </label>
+
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const code = e.target.value;
+                    if (!code) return;
+                    const found = COMMON_LANGUAGES.find((l) => l.code === code);
+                    if (found && !selectedLanguages.some((l) => l.code === found.code)) {
+                      setSelectedLanguages([...selectedLanguages, found]);
+                    }
+                    e.target.value = '';
+                  }}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-emerald-500 transition"
+                >
+                  <option value="">+ Select a language to add...</option>
+                  <optgroup label="Indian Languages">
+                    {INDIAN_LANGUAGES.map((lang) => (
+                      <option
                         key={lang.code}
-                        onClick={() => handleToggleLanguage(lang)}
-                        className={`p-2.5 rounded-lg border text-left text-xs font-medium transition flex items-center justify-between ${
-                          isSelected
-                            ? 'bg-emerald-500/20 border-emerald-500/60 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
-                        }`}
+                        value={lang.code}
+                        disabled={selectedLanguages.some((l) => l.code === lang.code)}
+                      >
+                        {lang.name} ({lang.code.toUpperCase()})
+                        {selectedLanguages.some((l) => l.code === lang.code) ? ' ✓' : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="International Languages">
+                    {INTERNATIONAL_LANGUAGES.map((lang) => (
+                      <option
+                        key={lang.code}
+                        value={lang.code}
+                        disabled={selectedLanguages.some((l) => l.code === lang.code)}
+                      >
+                        {lang.name} ({lang.code.toUpperCase()})
+                        {selectedLanguages.some((l) => l.code === lang.code) ? ' ✓' : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+
+                {/* Selected Languages Chips */}
+                {selectedLanguages.length > 0 ? (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {selectedLanguages.map((lang) => (
+                      <span
+                        key={lang.code}
+                        className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-xs font-medium text-emerald-200"
                       >
                         <span>{lang.name}</span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-emerald-400" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                        <span className="text-[10px] font-mono uppercase text-emerald-400/80">{lang.code}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleLanguage(lang)}
+                          className="text-emerald-300/70 hover:text-white ml-0.5 transition"
+                          title={`Remove ${lang.name}`}
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-400">
+                    Please pick at least one language from the dropdown above.
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-800">
@@ -1998,6 +2229,27 @@ export default function DashboardPage() {
                 </label>
               </div>
 
+              {/* Event-Specific Translator Default Password */}
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-300 flex items-center justify-between">
+                  <span className="flex items-center space-x-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Translator Access Password</span>
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-normal">Min 4 chars · Blank resets to default</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. VNX-A1B2C3"
+                  value={editTranslatorPassword}
+                  onChange={(e) => setEditTranslatorPassword(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                />
+                <p className="text-[10px] text-slate-500">
+                  Used when translators access this event&apos;s broadcast link anonymously.
+                </p>
+              </div>
+
               {/* Dynamic Languages in this Event */}
               <div className="space-y-3 pt-2 border-t border-slate-800">
                 <label className="text-xs font-semibold text-slate-300">
@@ -2025,29 +2277,63 @@ export default function DashboardPage() {
                   ))}
                 </div>
 
-                {/* Add New Language Input */}
-                <div className="flex gap-2 pt-2">
-                  <input
-                    type="text"
-                    placeholder="Lang (e.g. German)"
-                    value={newLangName}
-                    onChange={(e) => setNewLangName(e.target.value)}
-                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Code (e.g. de)"
-                    value={newLangCode}
-                    onChange={(e) => setNewLangCode(e.target.value)}
-                    className="w-24 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddLanguageToEvent}
-                    className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold rounded-xl"
+                {/* Add Language via Dropdown */}
+                <div className="pt-2 space-y-2">
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const code = e.target.value;
+                      if (!code) return;
+                      const found = COMMON_LANGUAGES.find((l) => l.code === code);
+                      if (found) {
+                        setNewLangName(found.name);
+                        setNewLangCode(found.code);
+                      }
+                      e.target.value = '';
+                    }}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
                   >
-                    + Add
-                  </button>
+                    <option value="">Quick pick a language (Indian &amp; International)...</option>
+                    <optgroup label="Indian Languages">
+                      {INDIAN_LANGUAGES.map((lang) => (
+                        <option key={lang.code} value={lang.code}>
+                          {lang.name} ({lang.code.toUpperCase()})
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="International Languages">
+                      {INTERNATIONAL_LANGUAGES.map((lang) => (
+                        <option key={lang.code} value={lang.code}>
+                          {lang.name} ({lang.code.toUpperCase()})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+
+                  {/* Add New Language Input */}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Lang (e.g. Malayalam)"
+                      value={newLangName}
+                      onChange={(e) => setNewLangName(e.target.value)}
+                      className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Code (e.g. ml)"
+                      value={newLangCode}
+                      onChange={(e) => setNewLangCode(e.target.value)}
+                      className="w-24 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddLanguageToEvent}
+                      className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold rounded-xl"
+                    >
+                      + Add
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -2285,6 +2571,35 @@ export default function DashboardPage() {
                   <p className="font-mono text-[11px] text-slate-400 break-all bg-slate-900/90 p-2 rounded-lg border border-slate-800/80 select-all">
                     {typeof window !== 'undefined' ? `${window.location.origin}/translator/room/${emailModal.room?.secure_room_token}` : `/translator/room/${emailModal.room?.secure_room_token}`}
                   </p>
+                  {(emailModal.event?.translator_password || emailModal.event?.translatorPassword) && (() => {
+                    const modalPass = emailModal.event.translator_password || emailModal.event.translatorPassword;
+                    return (
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+                        <div className="flex items-center space-x-1.5 text-[11px]">
+                          <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                          <span className="text-slate-400">Translator Password:</span>
+                          <span className="font-mono font-bold text-amber-300 select-all">{modalPass}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(modalPass, `modal-pass-${emailModal.event?.id}`)}
+                          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1 transition text-[11px]"
+                        >
+                          {copiedToken === `modal-pass-${emailModal.event?.id}` ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span className="text-emerald-400">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3 text-slate-400" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -2316,6 +2631,12 @@ export default function DashboardPage() {
           </div>
         </div>
       )}
+      <QRCodeModal
+        isOpen={commonQrModal.isOpen}
+        onClose={() => setCommonQrModal((prev) => ({ ...prev, isOpen: false }))}
+        url={commonQrModal.url}
+        title={commonQrModal.title}
+      />
     </div>
   );
 }

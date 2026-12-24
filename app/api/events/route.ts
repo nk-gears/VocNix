@@ -37,7 +37,17 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { title, description, scheduled_start, scheduled_end, languages, use_mono, useMono } = body;
+    const {
+      title,
+      description,
+      scheduled_start,
+      scheduled_end,
+      languages,
+      use_mono,
+      useMono,
+      translator_password,
+      translatorPassword,
+    } = body;
 
     if (!title || !title.trim()) {
       return NextResponse.json(
@@ -49,6 +59,19 @@ export async function POST(req: NextRequest) {
     if (!languages || !Array.isArray(languages) || languages.length === 0) {
       return NextResponse.json(
         { success: false, error: 'At least one language must be specified for dynamic translation rooms' },
+        { status: 400 }
+      );
+    }
+
+    const rawTranslatorPass =
+      typeof translator_password === 'string'
+        ? translator_password.trim()
+        : typeof translatorPassword === 'string'
+        ? translatorPassword.trim()
+        : '';
+    if (rawTranslatorPass && rawTranslatorPass.length < 4) {
+      return NextResponse.json(
+        { success: false, error: 'Translator password must be at least 4 characters (or leave blank to auto-generate a default).' },
         { status: 400 }
       );
     }
@@ -76,6 +99,8 @@ export async function POST(req: NextRequest) {
       languages,
       use_mono: use_mono !== false && useMono !== false,
       useMono: use_mono !== false && useMono !== false,
+      translator_password: rawTranslatorPass || undefined,
+      translatorPassword: rawTranslatorPass || undefined,
     });
 
     return NextResponse.json(

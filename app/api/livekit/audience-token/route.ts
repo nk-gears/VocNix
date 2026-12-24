@@ -86,18 +86,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4b. Enforce audience capacity limit based on active subscription plan
+    // 4b. Enforce audience capacity limit based on active subscription plan (bypassed for Always Free / unlimited plans)
     const plan = await Repository.getOrganizationPlan(event.organization_id);
-    const maxListeners = plan.max_listeners || 50;
-    const currentEventListeners = await Repository.getActiveEventListeners(event.id);
-    if (currentEventListeners >= maxListeners) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `Audience limit reached (${maxListeners} listeners allowed on ${plan.name}). Contact host or upgrade subscription.`,
-        },
-        { status: 403 }
-      );
+    const isUnlimited = Boolean(
+      plan?.is_unlimited ||
+      plan?.isUnlimited ||
+      plan?.slug === 'always-free' ||
+      plan?.slug === 'always_free' ||
+      plan?.max_listeners === 0
+    );
+    if (!isUnlimited) {
+      const maxListeners = plan.max_listeners || 50;
+      const currentEventListeners = await Repository.getActiveEventListeners(event.id);
+      if (currentEventListeners >= maxListeners) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Audience limit reached (${maxListeners} listeners allowed on ${plan.name}). Contact host or upgrade subscription.`,
+          },
+          { status: 403 }
+        );
+      }
     }
 
     // 5. Generate listener identity and restricted LiveKit audience token

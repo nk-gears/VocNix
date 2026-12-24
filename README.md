@@ -114,8 +114,11 @@
 ├── supabase/
 │   └── migrations/
 │       └── 001_initial_schema.sql   # 16-entity production schema with RLS
-├── test_e2e_platform.mjs            # 10-point automated end-to-end integration test
-├── test_super_admin.mjs             # Super Admin automated verification test
+├── tests/
+│   ├── test_e2e_platform.mjs        # 10-point automated end-to-end integration test
+│   ├── test_super_admin.mjs         # Super Admin automated verification test
+│   └── ...                          # Full suite (see tests/README.md)
+├── docs/                            # Onboarding, deployment & audio architecture guides
 └── vercel.json                      # Vercel deployment configuration
 ```
 
@@ -187,10 +190,10 @@ VocNix includes complete automated end-to-end testing suites:
 
 ```bash
 # Test 1: Full E2E Platform Test (10 acceptance checks)
-node test_e2e_platform.mjs
+node tests/test_e2e_platform.mjs
 
 # Test 2: Super Admin Platform Owner Test
-node test_super_admin.mjs
+node tests/test_super_admin.mjs
 ```
 
 ---
@@ -204,7 +207,7 @@ VocNix is configured for instant deployment on [Vercel](https://vercel.com):
 3. In **Settings → Environment Variables**, add your production variables (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `NEXT_PUBLIC_LIVEKIT_URL`, `NEXT_PUBLIC_APP_URL`).
 4. Click **Deploy**.
 
-For detailed deployment instructions, refer to [`DEPLOYMENT.md`](./DEPLOYMENT.md).
+For detailed deployment instructions, refer to [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md).
 
 ---
 

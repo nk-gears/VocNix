@@ -34,6 +34,7 @@ async function runTests() {
   const defaultEventPublicToken = createDefaultData.event.public_access_token;
   const defaultRoomToken = createDefaultData.rooms[0].secure_room_token;
   const defaultRoomId = createDefaultData.rooms[0].id;
+  const defaultTranslatorPassword = createDefaultData.event.translator_password;
 
   // STEP 2: Verify Translator Token returns useMono = true
   console.log('[TEST 2] Verifying translator token endpoint returns useMono: true...');
@@ -43,6 +44,7 @@ async function runTests() {
     body: JSON.stringify({
       secureRoomToken: defaultRoomToken,
       translatorName: 'Tamil Translator',
+      translatorPassword: defaultTranslatorPassword,
     }),
   });
   const transTokenData = await transTokenRes.json();

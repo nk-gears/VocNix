@@ -21,7 +21,7 @@ import {
   RoomAnnouncement,
 } from '@/lib/types/database';
 import { getSupabaseAdmin, isSupabaseConfigured } from './supabase';
-import { randomBytes, randomUUID } from 'crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 
 // In-memory persistent state for local development when external Supabase is not yet provisioned
 interface DataStore {
@@ -62,6 +62,7 @@ function getDbFilePath(): string {
 }
 
 function persistStoreToDisk(s: DataStore) {
+  if (process.env.VERCEL) return;
   try {
     const filePath = getDbFilePath();
     const dataToSave = {
@@ -319,14 +320,49 @@ function initMemoryStore(): DataStore {
     created_at: new Date().toISOString(),
   };
 
+  const alwaysFreePlan: Plan = {
+    id: 'plan-always-free',
+    name: 'Always Free Plan',
+    slug: 'always-free',
+    billing_period: 'lifetime',
+    max_events: 0,
+    max_concurrent_rooms: 0,
+    monthly_minute_quota: 0,
+    price_cents: 0,
+    price_inr: 0,
+    price_label: 'Always Free',
+    duration_hours: 0,
+    duration_label: 'Unlimited (No Restrictions)',
+    max_event_duration_minutes: 0,
+    max_listeners: 0,
+    max_translators: 0,
+    max_languages: 0,
+    events_per_day_label: 'Unlimited events',
+    key_capabilities: 'Unrestricted events, unlimited duration, unlimited audience, unlimited translators & languages',
+    is_unlimited: true,
+    isUnlimited: true,
+    features: [
+      'Price: Always Free (No expiration)',
+      'Event duration: Unlimited minutes per event',
+      'Events allowed: Unlimited events',
+      'Audience limit: Unlimited members per event',
+      'Translators & languages: Unlimited',
+      'Monthly quota: Unlimited (No restrictions)',
+    ],
+    created_at: new Date().toISOString(),
+  };
+
   store.plans.set(freePlan.id, freePlan);
   store.plans.set(proPlan.id, proPlan);
   store.plans.set(proPlusPlan.id, proPlusPlan);
   store.plans.set(payAsYouGoPlan.id, payAsYouGoPlan);
+  store.plans.set(alwaysFreePlan.id, alwaysFreePlan);
   // Aliases for legacy plan IDs
   store.plans.set('plan-starter', freePlan);
   store.plans.set('plan-single-event', proPlan);
   store.plans.set('plan-full-day', proPlusPlan);
+  store.plans.set('always-free', alwaysFreePlan);
+  store.plans.set('always_free', alwaysFreePlan);
 
   // No hardcoded default demo organization - organizations are loaded dynamically from persistent storage
 
@@ -375,12 +411,78 @@ function isNetworkError(err: any): boolean {
   );
 }
 
+function getEventPasswordSalt(): string {
+  return (
+    process.env.SESSION_SECRET ||
+    process.env.NEXTAUTH_SECRET ||
+    'vocnix-event-translator-default-salt-2026'
+  );
+}
+
+export function generateEventTranslatorPassword(): string {
+  return `VNX-${randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+export function deriveDefaultEventTranslatorPassword(eventId: string): string {
+  const digest = createHmac('sha256', getEventPasswordSalt())
+    .update(String(eventId || 'vocnix'))
+    .digest('hex')
+    .slice(0, 6)
+    .toUpperCase();
+  return `VNX-${digest}`;
+}
+
+export function resolveEventTranslatorPassword(event: Partial<Event> & { id: string }): string {
+  const raw =
+    typeof event.translator_password === 'string' && event.translator_password.trim()
+      ? event.translator_password.trim()
+      : typeof event.translatorPassword === 'string' && event.translatorPassword.trim()
+      ? event.translatorPassword.trim()
+      : '';
+  if (raw) return raw;
+  const cached = store.events.get(event.id);
+  const cachedPass =
+    typeof cached?.translator_password === 'string' && cached.translator_password.trim()
+      ? cached.translator_password.trim()
+      : typeof cached?.translatorPassword === 'string' && cached.translatorPassword.trim()
+      ? cached.translatorPassword.trim()
+      : '';
+  if (cachedPass) return cachedPass;
+  return deriveDefaultEventTranslatorPassword(event.id);
+}
+
+export function verifyEventTranslatorPassword(expected: string, provided: string): boolean {
+  if (!expected || !provided) return false;
+  const a = Buffer.from(expected.trim(), 'utf8');
+  const b = Buffer.from(provided.trim(), 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+export function isUnlimitedPlan(plan?: Partial<Plan> | null): boolean {
+  if (!plan) return false;
+  const slug = String(plan.slug || '').trim().toLowerCase();
+  const id = String(plan.id || '').trim().toLowerCase();
+  return Boolean(
+    plan.is_unlimited === true ||
+    plan.isUnlimited === true ||
+    slug === 'always-free' ||
+    slug === 'always_free' ||
+    id === 'plan-always-free' ||
+    id === 'always-free' ||
+    id === 'always_free'
+  );
+}
+
 function mapPlanIdentifier(rawPlanIdOrSlug?: string | null, plans?: Plan[]): Plan | undefined {
   if (!rawPlanIdOrSlug || !plans || plans.length === 0) return undefined;
   const key = rawPlanIdOrSlug.trim().toLowerCase();
   if (key === 'plan-starter') return plans.find((p) => p.slug === 'free') || plans[0];
   if (key === 'plan-single-event') return plans.find((p) => p.slug === 'pro') || plans[1];
   if (key === 'plan-full-day') return plans.find((p) => p.slug === 'pro-plus') || plans[2];
+  if (key === 'plan-always-free' || key === 'always-free' || key === 'always_free') {
+    return plans.find((p) => p.slug === 'always-free') || plans[0];
+  }
   return plans.find((p) => p.id === rawPlanIdOrSlug || p.slug === key);
 }
 
@@ -663,6 +765,8 @@ export const Repository = {
     languages: Array<{ code: string; name: string }>;
     use_mono?: boolean;
     useMono?: boolean;
+    translator_password?: string;
+    translatorPassword?: string;
   }): Promise<{ event: Event & { languages: EventLanguage[]; rooms: TranslationRoom[] }; rooms: TranslationRoom[] }> {
     const eventId = randomUUID();
     const publicAccessToken = randomBytes(16).toString('hex');
@@ -671,6 +775,13 @@ export const Repository = {
     const org = await this.getOrganization(params.organization_id);
     const isDemo = isDemoOrganization(org) || params.title.toLowerCase().includes('demo');
     const useMono = params.use_mono !== false && params.useMono !== false;
+    const rawPass =
+      typeof params.translator_password === 'string' && params.translator_password.trim()
+        ? params.translator_password.trim()
+        : typeof params.translatorPassword === 'string' && params.translatorPassword.trim()
+        ? params.translatorPassword.trim()
+        : '';
+    const translatorPassword = rawPass || generateEventTranslatorPassword();
 
     const event: Event = {
       id: eventId,
@@ -685,6 +796,8 @@ export const Repository = {
       isDemo: isDemo,
       use_mono: useMono,
       useMono: useMono,
+      translator_password: translatorPassword,
+      translatorPassword: translatorPassword,
       created_at: now,
       updated_at: now,
     };
@@ -770,18 +883,28 @@ export const Repository = {
         ...baseEventInsert,
         is_demo: isDemo,
         use_mono: useMono,
+        translator_password: translatorPassword,
       });
 
       if (eventErr && isSchemaColumnError(eventErr)) {
-        const retryWithDemo = await admin.from('events').insert({
+        const retryWithoutPass = await admin.from('events').insert({
           ...baseEventInsert,
           is_demo: isDemo,
+          use_mono: useMono,
         });
-        if (retryWithDemo.error && isSchemaColumnError(retryWithDemo.error)) {
-          const retryBase = await admin.from('events').insert(baseEventInsert);
-          eventErr = retryBase.error;
+        if (retryWithoutPass.error && isSchemaColumnError(retryWithoutPass.error)) {
+          const retryWithDemo = await admin.from('events').insert({
+            ...baseEventInsert,
+            is_demo: isDemo,
+          });
+          if (retryWithDemo.error && isSchemaColumnError(retryWithDemo.error)) {
+            const retryBase = await admin.from('events').insert(baseEventInsert);
+            eventErr = retryBase.error;
+          } else {
+            eventErr = retryWithDemo.error;
+          }
         } else {
-          eventErr = retryWithDemo.error;
+          eventErr = retryWithoutPass.error;
         }
       }
 
@@ -863,6 +986,7 @@ export const Repository = {
     organizationId: string,
     options?: { limit?: number; offset?: number }
   ): Promise<Array<Event & { languages: EventLanguage[]; rooms: TranslationRoom[] }>> {
+    syncStoreFromDiskIfNeeded(store);
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
@@ -888,16 +1012,21 @@ export const Repository = {
 
         const { data, error } = await query;
         if (!error && data) {
-          const mapped = data.map((e: any) => ({
-            ...e,
-            use_mono: e.use_mono !== false && e.useMono !== false,
-            useMono: e.use_mono !== false && e.useMono !== false,
-            languages: e.languages || [],
-            rooms: (e.rooms || []).map((r: any) => ({
-              ...r,
-              status: (r.status === 'live' ? 'live' : 'idle') as RoomStatus,
-            })),
-          }));
+          const mapped = data.map((e: any) => {
+            const resolvedPass = resolveEventTranslatorPassword(e);
+            return {
+              ...e,
+              use_mono: e.use_mono !== false && e.useMono !== false,
+              useMono: e.use_mono !== false && e.useMono !== false,
+              translator_password: resolvedPass,
+              translatorPassword: resolvedPass,
+              languages: e.languages || [],
+              rooms: (e.rooms || []).map((r: any) => ({
+                ...r,
+                status: (r.status === 'live' ? 'live' : 'idle') as RoomStatus,
+              })),
+            };
+          });
 
           // Sync into memory store
           for (const ev of mapped) {
@@ -941,11 +1070,21 @@ export const Repository = {
           status: (r.status === 'live' ? 'live' : 'idle') as RoomStatus,
         }));
       const isMono = event.use_mono !== false && event.useMono !== false;
-      return { ...event, use_mono: isMono, useMono: isMono, languages, rooms };
+      const resolvedPass = resolveEventTranslatorPassword(event);
+      return {
+        ...event,
+        use_mono: isMono,
+        useMono: isMono,
+        translator_password: resolvedPass,
+        translatorPassword: resolvedPass,
+        languages,
+        rooms,
+      };
     });
   },
 
   async getEventById(eventId: string): Promise<(Event & { languages: EventLanguage[]; rooms: TranslationRoom[]; organization?: Organization | null }) | null> {
+    syncStoreFromDiskIfNeeded(store);
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
@@ -961,10 +1100,13 @@ export const Repository = {
 
         if (!error && data) {
           const isMono = data.use_mono !== false && data.useMono !== false;
+          const resolvedPass = resolveEventTranslatorPassword(data);
           return {
             ...data,
             use_mono: isMono,
             useMono: isMono,
+            translator_password: resolvedPass,
+            translatorPassword: resolvedPass,
             languages: data.languages || [],
             rooms: (data.rooms || []).map((r: any) => ({
               ...r,
@@ -978,6 +1120,7 @@ export const Repository = {
     const event = store.events.get(eventId);
     if (!event) return null;
     const isMono = event.use_mono !== false && event.useMono !== false;
+    const resolvedPass = resolveEventTranslatorPassword(event);
     const languages = Array.from(store.eventLanguages.values()).filter((l) => l.event_id === event.id);
     const rooms = Array.from(store.translationRooms.values())
       .filter((r) => r.event_id === event.id)
@@ -986,10 +1129,20 @@ export const Repository = {
         status: (r.status === 'live' ? 'live' : 'idle') as RoomStatus,
       }));
     const org = event.organization_id ? (store.organizations.get(event.organization_id) || await this.getOrganization(event.organization_id)) : null;
-    return { ...event, use_mono: isMono, useMono: isMono, languages, rooms, organization: org };
+    return {
+      ...event,
+      use_mono: isMono,
+      useMono: isMono,
+      translator_password: resolvedPass,
+      translatorPassword: resolvedPass,
+      languages,
+      rooms,
+      organization: org,
+    };
   },
 
   async getEventByPublicToken(token: string): Promise<(Event & { languages: EventLanguage[]; rooms: TranslationRoom[]; organization?: Organization | null }) | null> {
+    syncStoreFromDiskIfNeeded(store);
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
@@ -1098,6 +1251,7 @@ export const Repository = {
     language: EventLanguage;
     organization?: Organization | null;
   } | null> {
+    syncStoreFromDiskIfNeeded(store);
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
@@ -1124,11 +1278,18 @@ export const Repository = {
             updated_at: data.updated_at,
           };
           store.translationRooms.set(room.id, room);
-          store.events.set(data.event.id, data.event as Event);
+          const resolvedEvent: Event = {
+            ...(data.event as Event),
+            use_mono: data.event.use_mono !== false && data.event.useMono !== false,
+            useMono: data.event.use_mono !== false && data.event.useMono !== false,
+            translator_password: resolveEventTranslatorPassword(data.event),
+            translatorPassword: resolveEventTranslatorPassword(data.event),
+          };
+          store.events.set(resolvedEvent.id, resolvedEvent);
           store.eventLanguages.set(data.language.id, data.language as EventLanguage);
           return {
             room,
-            event: data.event as Event,
+            event: resolvedEvent,
             language: data.language as EventLanguage,
             organization: data.event.organization_id ? await this.getOrganization(data.event.organization_id) : null,
           };
@@ -1138,9 +1299,16 @@ export const Repository = {
 
     const room = Array.from(store.translationRooms.values()).find((r) => r.secure_room_token === secureToken);
     if (!room) return null;
-    const event = store.events.get(room.event_id);
+    const rawEvent = store.events.get(room.event_id);
     const language = store.eventLanguages.get(room.event_language_id);
-    if (!event || !language) return null;
+    if (!rawEvent || !language) return null;
+    const event: Event = {
+      ...rawEvent,
+      use_mono: rawEvent.use_mono !== false && rawEvent.useMono !== false,
+      useMono: rawEvent.use_mono !== false && rawEvent.useMono !== false,
+      translator_password: resolveEventTranslatorPassword(rawEvent),
+      translatorPassword: resolveEventTranslatorPassword(rawEvent),
+    };
     const organization = event.organization_id ? (store.organizations.get(event.organization_id) || await this.getOrganization(event.organization_id)) : null;
     return { room, event, language, organization };
   },
@@ -1741,6 +1909,7 @@ export const Repository = {
     quotaMinutes: number;
     remainingMinutes: number;
     isLimitExceeded: boolean;
+    isUnlimited: boolean;
     planName: string;
     liveMinutes: number;
     audienceListeningMinutes: number;
@@ -1751,8 +1920,13 @@ export const Repository = {
   }> {
     const org = await this.getOrganization(organizationId);
     const isDemo = isDemoOrganization(org);
-    const plan = org?.plan_id ? store.plans.get(org.plan_id) : Array.from(store.plans.values())[0];
-    const quotaMinutes = plan?.monthly_minute_quota || 120;
+    const plans = await this.getPlans();
+    const plan =
+      mapPlanIdentifier(org?.plan_slug || org?.plan_id, plans) ||
+      (org?.plan_id ? store.plans.get(org.plan_id) : undefined) ||
+      plans[0];
+    const isUnlimited = isUnlimitedPlan(plan);
+    const quotaMinutes = isUnlimited ? 0 : (plan?.monthly_minute_quota || 120);
 
     const now = Date.now();
     const twentyFourHoursAgo = now - 24 * 60 * 60 * 1000;
@@ -1896,14 +2070,15 @@ export const Repository = {
 
     const recordedMinutes = records.reduce((acc, r) => acc + Number(r.minutes_used), 0);
     const totalUsed = Number((recordedMinutes + liveMinutes).toFixed(2));
-    const remainingMinutes = Math.max(0, Number((quotaMinutes - totalUsed).toFixed(2)));
-    const isLimitExceeded = totalUsed >= quotaMinutes;
+    const remainingMinutes = isUnlimited ? 0 : Math.max(0, Number((quotaMinutes - totalUsed).toFixed(2)));
+    const isLimitExceeded = isUnlimited ? false : totalUsed >= quotaMinutes;
 
     return {
       usedMinutes: totalUsed,
       quotaMinutes,
       remainingMinutes,
       isLimitExceeded,
+      isUnlimited,
       planName: isDemo ? `${plan?.name || 'Free'} (Demo - 24h Reset)` : (plan?.name || 'Free'),
       liveMinutes: Number(liveMinutes.toFixed(2)),
       audienceListeningMinutes,
@@ -1972,6 +2147,7 @@ export const Repository = {
       quotaMinutes: usage.quotaMinutes,
       remainingMinutes: usage.remainingMinutes,
       isLimitExceeded: usage.isLimitExceeded,
+      isUnlimited: usage.isUnlimited,
       planName: usage.planName,
       audienceListeningMinutes: usage.audienceListeningMinutes,
       liveMinutes: usage.liveMinutes,
@@ -2058,10 +2234,10 @@ export const Repository = {
           name: org.name,
           slug: org.slug,
           status: org.status,
-          ...(org.logo_url !== undefined ? { logo_url: org.logo_url } : {}),
         };
         const fullPayload: any = {
           ...basePayload,
+          ...(org.logo_url !== undefined ? { logo_url: org.logo_url } : {}),
           ...(org.admin_name !== undefined ? { admin_name: org.admin_name } : {}),
           ...(org.admin_email !== undefined ? { admin_email: org.admin_email } : {}),
           ...(org.contact_number !== undefined ? { contact_number: org.contact_number } : {}),
@@ -2079,15 +2255,81 @@ export const Repository = {
           .single();
 
         if (error && isSchemaColumnError(error)) {
-          console.warn('[Repository] updateOrganization falling back to base columns (run migration 005/006):', error.message);
-          const fallbackRes = await admin
-            .from('organizations')
-            .update(basePayload)
-            .eq('id', orgId)
-            .select('*')
-            .single();
-          data = fallbackRes.data;
-          error = fallbackRes.error;
+          console.warn('[Repository] updateOrganization falling back (check migrations 004/005/006/009):', error.message);
+
+          const extractMissingColumn = (msg: string): string | null => {
+            const pgrstMatch = msg.match(/Could not find the '([^']+)' column/i);
+            if (pgrstMatch) return pgrstMatch[1];
+            const pgMatch = msg.match(/column (?:[a-z0-9_]+\.)?"?([a-z0-9_]+)"? does not exist/i);
+            if (pgMatch) return pgMatch[1];
+            return null;
+          };
+
+          // Strip missing optional columns one-by-one so valid columns (e.g. plan_slug, contact_number) still persist
+          const retryPayload: any = { ...fullPayload };
+          let strippedAny = false;
+          for (let attempt = 0; attempt < 8 && error && isSchemaColumnError(error); attempt++) {
+            const missingCol = extractMissingColumn(String(error.message || ''));
+            if (!missingCol || !(missingCol in retryPayload) || missingCol in basePayload) {
+              break;
+            }
+            if (missingCol === 'plan_slug' && updates.plan_id !== undefined) {
+              throw new Error(
+                `Cannot persist organization plan in Supabase (missing organizations.plan_slug column). Run supabase/migrations/005_organization_admin_fields.sql and 009_always_free_plan.sql. Details: ${error.message}`
+              );
+            }
+            console.warn(`[Repository] updateOrganization omitting missing column '${missingCol}' (run matching migration to persist it).`);
+            delete retryPayload[missingCol];
+            strippedAny = true;
+            const retryRes = await admin
+              .from('organizations')
+              .update(retryPayload)
+              .eq('id', orgId)
+              .select('*')
+              .single();
+            data = retryRes.data;
+            error = retryRes.error;
+          }
+
+          // Final fallback if PostgREST returned an unrecognized schema error
+          if (!strippedAny && error && isSchemaColumnError(error)) {
+            const planSafePayload: any = {
+              ...basePayload,
+              ...(org.plan_slug !== undefined ? { plan_slug: org.plan_slug } : {}),
+            };
+            let fallbackRes = await admin
+              .from('organizations')
+              .update(planSafePayload)
+              .eq('id', orgId)
+              .select('*')
+              .single();
+
+            if (fallbackRes.error && isSchemaColumnError(fallbackRes.error)) {
+              const fallbackMsg = String(fallbackRes.error.message || '');
+              if (updates.plan_id !== undefined && fallbackMsg.toLowerCase().includes('plan_slug')) {
+                throw new Error(
+                  `Cannot persist organization plan in Supabase (missing organizations.plan_slug column). Run supabase/migrations/005_organization_admin_fields.sql and 009_always_free_plan.sql. Details: ${fallbackMsg}`
+                );
+              }
+              if (updates.plan_id !== undefined) {
+                throw new Error(
+                  `Failed to update organization in Supabase while saving plan: ${fallbackMsg}`
+                );
+              }
+              fallbackRes = await admin
+                .from('organizations')
+                .update(basePayload)
+                .eq('id', orgId)
+                .select('*')
+                .single();
+            }
+            data = fallbackRes.data;
+            error = fallbackRes.error;
+          }
+        }
+
+        if (error) {
+          throw new Error(`Failed to update organization in Supabase: ${error.message}`);
         }
 
         if (!error && data) {
@@ -2212,10 +2454,22 @@ export const Repository = {
     status?: Event['status'];
     use_mono?: boolean;
     useMono?: boolean;
+    translator_password?: string;
+    translatorPassword?: string;
   }): Promise<Event | null> {
+    syncStoreFromDiskIfNeeded(store);
     const now = new Date().toISOString();
     const isMonoUpdated = updates.use_mono !== undefined || updates.useMono !== undefined;
     const resolvedMono = isMonoUpdated ? (updates.use_mono !== false && updates.useMono !== false) : undefined;
+    const isPassUpdated = updates.translator_password !== undefined || updates.translatorPassword !== undefined;
+    const rawUpdatedPass = updates.translator_password !== undefined
+      ? updates.translator_password
+      : updates.translatorPassword;
+    const resolvedPassUpdate = isPassUpdated
+      ? ((typeof rawUpdatedPass === 'string' && rawUpdatedPass.trim())
+          ? rawUpdatedPass.trim()
+          : deriveDefaultEventTranslatorPassword(eventId))
+      : undefined;
 
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
@@ -2227,6 +2481,7 @@ export const Repository = {
         if (updates.scheduled_end !== undefined) updateData.scheduled_end = updates.scheduled_end;
         if (updates.status !== undefined) updateData.status = updates.status;
         if (resolvedMono !== undefined) updateData.use_mono = resolvedMono;
+        if (resolvedPassUpdate !== undefined) updateData.translator_password = resolvedPassUpdate;
 
         let { data, error } = await admin
           .from('events')
@@ -2235,16 +2490,28 @@ export const Repository = {
           .select('*')
           .single();
 
-        if (error && isSchemaColumnError(error) && resolvedMono !== undefined) {
-          delete updateData.use_mono;
-          const retry = await admin
+        if (error && isSchemaColumnError(error) && (resolvedPassUpdate !== undefined || resolvedMono !== undefined)) {
+          delete updateData.translator_password;
+          const retryWithoutPass = await admin
             .from('events')
             .update(updateData)
             .eq('id', eventId)
             .select('*')
             .single();
-          data = retry.data;
-          error = retry.error;
+          if (retryWithoutPass.error && isSchemaColumnError(retryWithoutPass.error) && resolvedMono !== undefined) {
+            delete updateData.use_mono;
+            const retry = await admin
+              .from('events')
+              .update(updateData)
+              .eq('id', eventId)
+              .select('*')
+              .single();
+            data = retry.data;
+            error = retry.error;
+          } else {
+            data = retryWithoutPass.data;
+            error = retryWithoutPass.error;
+          }
         }
 
         if (error) {
@@ -2255,10 +2522,13 @@ export const Repository = {
           }
         }
         if (data) {
+          const effectivePass = resolvedPassUpdate ?? resolveEventTranslatorPassword(data);
           const finalEv = {
             ...data,
             use_mono: data.use_mono !== undefined ? data.use_mono : resolvedMono ?? true,
             useMono: data.use_mono !== undefined ? data.use_mono : resolvedMono ?? true,
+            translator_password: effectivePass,
+            translatorPassword: effectivePass,
           } as Event;
           store.events.set(eventId, finalEv);
           persistStoreToDisk(store);
@@ -2276,6 +2546,14 @@ export const Repository = {
     if (resolvedMono !== undefined) {
       event.use_mono = resolvedMono;
       event.useMono = resolvedMono;
+    }
+    if (resolvedPassUpdate !== undefined) {
+      event.translator_password = resolvedPassUpdate;
+      event.translatorPassword = resolvedPassUpdate;
+    } else if (!event.translator_password) {
+      const defPass = deriveDefaultEventTranslatorPassword(eventId);
+      event.translator_password = defPass;
+      event.translatorPassword = defPass;
     }
     event.updated_at = now;
     store.events.set(eventId, event);
@@ -2591,16 +2869,51 @@ export const Repository = {
       created_at: new Date().toISOString(),
     };
 
+    const alwaysFreePlan: Plan = {
+      id: 'plan-always-free',
+      name: 'Always Free Plan',
+      slug: 'always-free',
+      billing_period: 'lifetime',
+      max_events: 0,
+      max_concurrent_rooms: 0,
+      monthly_minute_quota: 0,
+      price_cents: 0,
+      price_inr: 0,
+      price_label: 'Always Free',
+      duration_hours: 0,
+      duration_label: 'Unlimited (No Restrictions)',
+      max_event_duration_minutes: 0,
+      max_listeners: 0,
+      max_translators: 0,
+      max_languages: 0,
+      events_per_day_label: 'Unlimited events',
+      key_capabilities: 'Unrestricted events, unlimited duration, unlimited audience, unlimited translators & languages',
+      is_unlimited: true,
+      isUnlimited: true,
+      features: [
+        'Price: Always Free (No expiration)',
+        'Event duration: Unlimited minutes per event',
+        'Events allowed: Unlimited events',
+        'Audience limit: Unlimited members per event',
+        'Translators & languages: Unlimited',
+        'Monthly quota: Unlimited (No restrictions)',
+      ],
+      created_at: new Date().toISOString(),
+    };
+
     store.plans.set(freePlan.id, freePlan);
     store.plans.set(proPlan.id, proPlan);
     store.plans.set(proPlusPlan.id, proPlusPlan);
     store.plans.set(payAsYouGoPlan.id, payAsYouGoPlan);
+    store.plans.set(alwaysFreePlan.id, alwaysFreePlan);
     // Legacy compatibility aliases
     store.plans.set('plan-starter', freePlan);
     store.plans.set('plan-single-event', proPlan);
     store.plans.set('plan-full-day', proPlusPlan);
+    store.plans.set('always-free', alwaysFreePlan);
+    store.plans.set('always_free', alwaysFreePlan);
 
-    return [freePlan, proPlan, proPlusPlan, payAsYouGoPlan];
+    return [freePlan, proPlan, proPlusPlan, payAsYouGoPlan, alwaysFreePlan];
   },
 
   
@@ -2642,6 +2955,9 @@ export const Repository = {
     if (planId === 'plan-starter') return plans.find(p => p.slug === 'free') || plans[0];
     if (planId === 'plan-single-event') return plans.find(p => p.slug === 'pro') || plans[1];
     if (planId === 'plan-full-day') return plans.find(p => p.slug === 'pro-plus') || plans[2];
+    if (planId === 'plan-always-free' || planId === 'always-free' || planId === 'always_free') {
+      return plans.find(p => p.slug === 'always-free') || plans[0];
+    }
     return plans.find(p => p.id === planId || p.slug === planId) || null;
   },
 
@@ -2658,7 +2974,7 @@ export const Repository = {
 
   async upgradeSubscription(organizationId: string, planSlug: string): Promise<{ org: Organization; invoice: any }> {
     const plans = await this.getPlans();
-    const targetPlan = plans.find(p => p.slug === planSlug || p.id === planSlug);
+    const targetPlan = mapPlanIdentifier(planSlug, plans);
     if (!targetPlan) throw new Error('Selected plan not found');
 
     const org = (await this.getOrganization(organizationId)) || (await this.getDefaultOrganization());
@@ -2674,16 +2990,17 @@ export const Repository = {
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
-        try {
-          const { error } = await admin
-            .from('organizations')
-            .update({ plan_slug: targetPlan.slug, updated_at: now })
-            .eq('id', organizationId);
-          if (error && !isSchemaColumnError(error)) {
-            console.warn('[Repository] upgradeSubscription supabase error:', error.message);
-          }
-        } catch (err) {
-          console.warn('[Repository] upgradeSubscription supabase catch:', err);
+        const { error } = await admin
+          .from('organizations')
+          .update({ plan_slug: targetPlan.slug, updated_at: now })
+          .eq('id', organizationId);
+        if (error) {
+          console.error('[Repository] upgradeSubscription supabase error:', error.message);
+          throw new Error(
+            isSchemaColumnError(error)
+              ? `Cannot save plan "${targetPlan.name}" because organizations.plan_slug is missing in Supabase. Run migrations 005_organization_admin_fields.sql and 009_always_free_plan.sql.`
+              : `Failed to update subscription plan in Supabase: ${error.message}`
+          );
         }
       }
     }
@@ -2853,12 +3170,12 @@ export const Repository = {
             name: newOrg.name,
             slug: newOrg.slug,
             status: newOrg.status,
-            logo_url: newOrg.logo_url,
             created_at: newOrg.created_at,
             updated_at: newOrg.updated_at,
           };
           const fullInsert = {
             ...baseInsert,
+            logo_url: newOrg.logo_url,
             admin_name: newOrg.admin_name,
             admin_email: newOrg.admin_email,
             contact_number: newOrg.contact_number,
@@ -2876,14 +3193,35 @@ export const Repository = {
             .single();
 
           if (error && isSchemaColumnError(error)) {
-            console.warn('[Repository] createOrganization falling back to base columns (run migration 005/006):', error.message);
-            const fallbackRes = await admin
-              .from('organizations')
-              .insert(baseInsert)
-              .select('*')
-              .single();
-            data = fallbackRes.data;
-            error = fallbackRes.error;
+            console.warn('[Repository] createOrganization falling back (check migrations 004/005/006/009):', error.message);
+            const retryInsert: any = { ...fullInsert };
+            for (let attempt = 0; attempt < 8 && error && isSchemaColumnError(error); attempt++) {
+              const msg: string = String(error.message || '');
+              const missingCol: string | null =
+                msg.match(/Could not find the '([^']+)' column/i)?.[1] ||
+                msg.match(/column (?:[a-z0-9_]+\.)?"?([a-z0-9_]+)"? does not exist/i)?.[1] ||
+                null;
+              if (!missingCol || !(missingCol in retryInsert) || missingCol in baseInsert) {
+                break;
+              }
+              delete retryInsert[missingCol];
+              const retryRes: any = await admin
+                .from('organizations')
+                .insert(retryInsert)
+                .select('*')
+                .single();
+              data = retryRes.data;
+              error = retryRes.error;
+            }
+            if (error && isSchemaColumnError(error)) {
+              const fallbackRes = await admin
+                .from('organizations')
+                .insert(baseInsert)
+                .select('*')
+                .single();
+              data = fallbackRes.data;
+              error = fallbackRes.error;
+            }
           }
 
           if (!error && data) {
@@ -3065,6 +3403,7 @@ export const Repository = {
     totalEvents: number;
     usedMinutes: number;
     quotaMinutes: number;
+    isUnlimited: boolean;
     trialEndsAt?: string;
     hasAdmin: boolean;
     adminUser: {
@@ -3272,7 +3611,8 @@ export const Repository = {
         planPrice: (plan?.price_cents || 0) / 100,
         totalEvents: eventIds.size,
         usedMinutes: Number(orgUsage.toFixed(2)),
-        quotaMinutes: plan?.monthly_minute_quota || 120,
+        quotaMinutes: isUnlimitedPlan(plan) ? 0 : (plan?.monthly_minute_quota || 120),
+        isUnlimited: isUnlimitedPlan(plan),
         trialEndsAt: org.trial_ends_at || new Date(Date.now() + 30 * 86400000).toISOString(),
         is_demo: isDemo,
         isDemo: isDemo,

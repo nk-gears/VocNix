@@ -28,10 +28,14 @@ export interface AnnouncementData {
   createdAt: string;
 }
 
+export type MonoInputChannel = 'left' | 'right';
+
 export interface AudioServiceCallbacks {
   onConnectionChange?: (state: AudioConnectionStatus) => void;
   onParticipantCountChange?: (count: number) => void;
   onAudioLevelChange?: (level: number) => void; // 0.0 to 1.0
+  onChannelLevelsChange?: (levels: [number, number]) => void; // [left, right] RMS 0.0 to 1.0 (USB fallback)
+  onInputChannelsDetected?: (channels: number) => void;
   onRemoteTrackChange?: (track: RemoteTrack | null) => void;
   onAnnouncementReceived?: (announcement: AnnouncementData) => void;
   onError?: (err: Error) => void;
@@ -47,6 +51,16 @@ export class AudioService {
   private remoteAudioElement: HTMLAudioElement | null = null;
   private isMicMuted: boolean = false;
   private isMonoChannel: boolean = true;
+
+  // USB Audio Interface Fallback Pipeline (Web Audio ChannelSplitter -> L/R routing)
+  private rawInputStream: MediaStream | null = null;
+  private splitterNode: ChannelSplitterNode | null = null;
+  private monoGainNode: GainNode | null = null;
+  private channelAnalysers: [AnalyserNode, AnalyserNode] | null = null;
+  private detectedInputChannels: number = 1;
+  private isUsbFallbackActive: boolean = false;
+  private currentMonoChannel: MonoInputChannel = 'left';
+  private selectedAudioDeviceId: string | undefined = undefined;
 
   constructor(callbacks: AudioServiceCallbacks = {}) {
     this.callbacks = callbacks;
@@ -68,6 +82,14 @@ export class AudioService {
     return this.isMonoChannel;
   }
 
+  public isUsingUsbFallback(): boolean {
+    return this.isUsbFallbackActive;
+  }
+
+  public getDetectedInputChannels(): number {
+    return this.detectedInputChannels;
+  }
+
   // ==========================================================
   // TRANSLATOR AUDIO PIPELINE
   // ==========================================================
@@ -76,14 +98,157 @@ export class AudioService {
     token: string;
     audioDeviceId?: string;
     useMono?: boolean;
+    useUsbInterfaceFallback?: boolean;
+    monoChannel?: MonoInputChannel;
   }): Promise<void> {
     try {
       this.callbacks.onConnectionChange?.('connecting');
       const useMono = params.useMono !== false;
       this.isMonoChannel = useMono;
+      this.isUsbFallbackActive = Boolean(params.useUsbInterfaceFallback);
+      this.currentMonoChannel = params.monoChannel === 'right' ? 'right' : 'left';
+      this.selectedAudioDeviceId = params.audioDeviceId;
 
-      // 1. Request microphone stream with echo cancellation and noise suppression
-      // Channel count: 1 for mono (saves ~50% bandwidth), 2 for stereo
+      // 1. Build microphone capture pipeline (standard DSP or USB L/R fallback)
+      const builtTrack = await this.buildTranslatorTrack({
+        audioDeviceId: this.selectedAudioDeviceId,
+        useMono,
+        useUsbInterfaceFallback: this.isUsbFallbackActive,
+        monoChannel: this.currentMonoChannel,
+      });
+      this.localAudioTrack = builtTrack;
+      this.isMicMuted = false;
+
+      // 2. Connect to real-time audio room
+      // Mono: AudioPresets.speech (24 kbps), DTX + RED, forceStereo: false
+      // Stereo: AudioPresets.musicStereo, forceStereo: true, DTX + RED disabled
+      this.room = new Room({
+        adaptiveStream: true,
+        dynacast: true,
+        audioCaptureDefaults: {
+          autoGainControl: !this.isUsbFallbackActive,
+          echoCancellation: !this.isUsbFallbackActive,
+          noiseSuppression: !this.isUsbFallbackActive,
+          channelCount: useMono && !this.isUsbFallbackActive ? 1 : 2,
+        },
+        publishDefaults: {
+          audioPreset: useMono ? AudioPresets.speech : AudioPresets.musicStereo,
+          forceStereo: !useMono,
+          dtx: useMono,
+          red: useMono,
+        },
+      });
+
+      this.setupRoomEvents();
+
+      await this.room.connect(params.wsUrl, params.token);
+
+      // 3. Publish microphone track with explicit mono/stereo encoding
+      await this.publishTranslatorTrack(this.localAudioTrack, useMono);
+
+      this.callbacks.onConnectionChange?.('connected');
+      this.updateParticipantCount();
+    } catch (err: any) {
+      this.callbacks.onConnectionChange?.('error');
+      const friendly = this.describeCaptureError(err);
+      this.callbacks.onError?.(friendly);
+      this.cleanup();
+      throw friendly;
+    }
+  }
+
+  /** Instantaneously switch Left / Right channel routing when USB fallback is active (zero disconnect). */
+  public setMonoChannel(channel: MonoInputChannel): void {
+    this.currentMonoChannel = channel === 'right' ? 'right' : 'left';
+    if (!this.splitterNode || !this.monoGainNode) return;
+    try {
+      this.splitterNode.disconnect(this.monoGainNode);
+    } catch {}
+    const index = this.currentMonoChannel === 'right' && this.detectedInputChannels > 1 ? 1 : 0;
+    this.splitterNode.connect(this.monoGainNode, index, 0);
+  }
+
+  /** Hot-swap capture pipeline (standard DSP <-> USB L/R fallback) on the live connected room. */
+  public async switchTranslatorCaptureMode(params: {
+    useUsbInterfaceFallback: boolean;
+    monoChannel?: MonoInputChannel;
+    audioDeviceId?: string;
+    useMono?: boolean;
+  }): Promise<void> {
+    const wasMuted = this.isMicMuted;
+    const useMono = params.useMono !== undefined ? params.useMono : this.isMonoChannel;
+    const nextUsb = Boolean(params.useUsbInterfaceFallback);
+    const nextChannel: MonoInputChannel =
+      params.monoChannel === 'right' ? 'right' : params.monoChannel === 'left' ? 'left' : this.currentMonoChannel;
+    const nextDeviceId = params.audioDeviceId !== undefined ? params.audioDeviceId : this.selectedAudioDeviceId;
+
+    this.isMonoChannel = useMono;
+    this.isUsbFallbackActive = nextUsb;
+    this.currentMonoChannel = nextChannel;
+    this.selectedAudioDeviceId = nextDeviceId;
+
+    if (!this.room || this.room.state !== ConnectionState.Connected) {
+      return;
+    }
+
+    try {
+      // Unpublish & release current mic track first so USB interfaces never stay locked
+      await this.teardownLocalPipeline(true);
+
+      const newTrack = await this.buildTranslatorTrack({
+        audioDeviceId: nextDeviceId,
+        useMono,
+        useUsbInterfaceFallback: nextUsb,
+        monoChannel: nextChannel,
+      });
+      this.localAudioTrack = newTrack;
+
+      if (wasMuted) {
+        await this.localAudioTrack.mute();
+        this.isMicMuted = true;
+      } else {
+        this.isMicMuted = false;
+      }
+
+      await this.publishTranslatorTrack(this.localAudioTrack, useMono);
+    } catch (err: any) {
+      const friendly = this.describeCaptureError(err);
+      this.callbacks.onError?.(friendly);
+      throw friendly;
+    }
+  }
+
+  private async publishTranslatorTrack(track: LocalAudioTrack, useMono: boolean): Promise<void> {
+    if (!this.room) return;
+    // Ensure only one microphone publication exists for this translator
+    for (const pub of Array.from(this.room.localParticipant.audioTrackPublications.values())) {
+      if (pub.source === Track.Source.Microphone && pub.track) {
+        await this.room.localParticipant.unpublishTrack(pub.track, true).catch(() => {});
+      }
+    }
+
+    await this.room.localParticipant.publishTrack(track, {
+      name: useMono
+        ? this.isUsbFallbackActive
+          ? `translator-mic-mono-${this.currentMonoChannel}`
+          : 'translator-mic'
+        : 'translator-mic-stereo',
+      source: Track.Source.Microphone,
+      audioPreset: useMono ? AudioPresets.speech : AudioPresets.musicStereo,
+      forceStereo: !useMono,
+      dtx: useMono,
+      red: useMono,
+    });
+  }
+
+  private async buildTranslatorTrack(params: {
+    audioDeviceId?: string;
+    useMono: boolean;
+    useUsbInterfaceFallback: boolean;
+    monoChannel: MonoInputChannel;
+  }): Promise<LocalAudioTrack> {
+    if (!params.useUsbInterfaceFallback) {
+      // Standard capture path: keeps browser echoCancellation / noiseSuppression / autoGainControl ON
       const audioOptions: {
         echoCancellation?: boolean;
         noiseSuppression?: boolean;
@@ -94,56 +259,171 @@ export class AudioService {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
-        channelCount: useMono ? 1 : 2,
+        channelCount: params.useMono ? 1 : 2,
       };
-      if (params.audioDeviceId) {
+      if (params.audioDeviceId && params.audioDeviceId !== 'default') {
         audioOptions.deviceId = params.audioDeviceId;
       }
+      const track = await createLocalAudioTrack(audioOptions);
+      this.detectedInputChannels = params.useMono ? 1 : 2;
+      this.callbacks.onInputChannelsDetected?.(this.detectedInputChannels);
+      this.setupLocalAudioAnalyser(track.mediaStreamTrack);
+      return track;
+    }
 
-      this.localAudioTrack = await createLocalAudioTrack(audioOptions);
-      this.isMicMuted = false;
+    // USB Audio Interface Fallback: disable browser DSP so L/R inputs stay discrete
+    const constraints: MediaTrackConstraints = {
+      deviceId: params.audioDeviceId && params.audioDeviceId !== 'default' ? { ideal: params.audioDeviceId } : undefined,
+      channelCount: { ideal: 2 },
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    };
 
-      // 2. Setup AudioContext for real-time VU meter
-      this.setupLocalAudioAnalyser(this.localAudioTrack.mediaStreamTrack);
-
-      // 3. Connect to real-time audio room
-      // When mono is enabled: use Speech preset (24kbps) + DTX to optimize bandwidth
-      this.room = new Room({
-        adaptiveStream: true,
-        dynacast: true,
-        audioCaptureDefaults: {
-          autoGainControl: true,
-          echoCancellation: true,
-          noiseSuppression: true,
-          channelCount: useMono ? 1 : 2,
-        },
-        publishDefaults: {
-          audioPreset: useMono ? AudioPresets.speech : AudioPresets.musicStereo,
-          dtx: true,
-          red: true,
-        },
+    let rawStream: MediaStream;
+    try {
+      rawStream = await navigator.mediaDevices.getUserMedia({ audio: constraints, video: false });
+    } catch (e: any) {
+      if (e?.name !== 'OverconstrainedError') throw e;
+      console.warn('[AudioService] USB getUserMedia overconstrained, retrying with relaxed constraints:', e);
+      rawStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        video: false,
       });
+    }
 
-      this.setupRoomEvents();
+    let audioCtx: AudioContext | null = null;
+    let publishedTrack: LocalAudioTrack | null = null;
+    try {
+      const rawTrack = rawStream.getAudioTracks()[0];
+      const settings = rawTrack.getSettings();
+      if (settings.deviceId) {
+        this.selectedAudioDeviceId = settings.deviceId;
+      }
 
-      await this.room.connect(params.wsUrl, params.token);
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      try {
+        audioCtx = new AudioCtx({ latencyHint: 'interactive', sampleRate: settings.sampleRate });
+      } catch {
+        audioCtx = new AudioCtx({ latencyHint: 'interactive' });
+      }
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
 
-      // 4. Publish real microphone track with speech/stereo preset
-      await this.room.localParticipant.publishTrack(this.localAudioTrack, {
-        name: 'translator-mic',
-        source: Track.Source.Microphone,
-        audioPreset: useMono ? AudioPresets.speech : AudioPresets.musicStereo,
-        dtx: true,
-        red: true,
-      });
+      const source = audioCtx.createMediaStreamSource(rawStream);
+      const inputChannels = settings.channelCount ?? source.channelCount ?? 2;
+      this.detectedInputChannels = inputChannels;
+      this.callbacks.onInputChannelsDetected?.(inputChannels);
 
-      this.callbacks.onConnectionChange?.('connected');
-      this.updateParticipantCount();
-    } catch (err: any) {
-      this.callbacks.onConnectionChange?.('error');
-      this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
-      this.cleanup();
+      const splitter = audioCtx.createChannelSplitter(2);
+      source.connect(splitter);
+
+      const leftAnalyser = audioCtx.createAnalyser();
+      const rightAnalyser = audioCtx.createAnalyser();
+      leftAnalyser.fftSize = 1024;
+      rightAnalyser.fftSize = 1024;
+      splitter.connect(leftAnalyser, 0);
+      splitter.connect(rightAnalyser, inputChannels > 1 ? 1 : 0);
+
+      const destination = audioCtx.createMediaStreamDestination();
+      let monoGain: GainNode | null = null;
+
+      if (params.useMono) {
+        monoGain = audioCtx.createGain();
+        monoGain.channelCount = 1;
+        monoGain.channelCountMode = 'explicit';
+        monoGain.channelInterpretation = 'discrete';
+        destination.channelCount = 1;
+        destination.channelCountMode = 'explicit';
+        destination.channelInterpretation = 'speakers';
+        monoGain.connect(destination);
+      } else {
+        const merger = audioCtx.createChannelMerger(2);
+        splitter.connect(merger, 0, 0);
+        splitter.connect(merger, inputChannels > 1 ? 1 : 0, 1);
+        destination.channelCount = 2;
+        destination.channelCountMode = 'explicit';
+        destination.channelInterpretation = 'discrete';
+        merger.connect(destination);
+      }
+
+      const outTrack = destination.stream.getAudioTracks()[0];
+      publishedTrack = new LocalAudioTrack(outTrack, undefined, true);
+
+      this.rawInputStream = rawStream;
+      this.audioContext = audioCtx;
+      this.splitterNode = splitter;
+      this.monoGainNode = monoGain;
+      this.channelAnalysers = [leftAnalyser, rightAnalyser];
+
+      if (params.useMono) {
+        this.setMonoChannel(params.monoChannel);
+      }
+
+      this.startDualChannelMeters([leftAnalyser, rightAnalyser]);
+      return publishedTrack;
+    } catch (err) {
+      publishedTrack?.stop();
+      rawStream.getTracks().forEach((t) => t.stop());
+      await audioCtx?.close().catch(() => {});
       throw err;
+    }
+  }
+
+  private startDualChannelMeters(analysers: [AnalyserNode, AnalyserNode]): void {
+    const bufs: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] = [
+      new Float32Array(new ArrayBuffer(analysers[0].fftSize * 4)),
+      new Float32Array(new ArrayBuffer(analysers[1].fftSize * 4)),
+    ];
+    let last = 0;
+
+    const computeRms = (a: AnalyserNode, buf: Float32Array<ArrayBuffer>): number => {
+      a.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      return Math.min(1, Math.sqrt(sum / buf.length) * 1.4);
+    };
+
+    const tick = (t: number) => {
+      if (!this.channelAnalysers) return;
+      if (t - last > 80) {
+        last = t;
+        if (this.isMicMuted) {
+          this.callbacks.onChannelLevelsChange?.([0, 0]);
+          this.callbacks.onAudioLevelChange?.(0);
+        } else {
+          const left = computeRms(analysers[0], bufs[0]);
+          const right = this.detectedInputChannels > 1 ? computeRms(analysers[1], bufs[1]) : 0;
+          this.callbacks.onChannelLevelsChange?.([left, right]);
+          const activeLevel = this.isMonoChannel
+            ? this.currentMonoChannel === 'right' && this.detectedInputChannels > 1
+              ? right
+              : left
+            : Math.max(left, right);
+          this.callbacks.onAudioLevelChange?.(activeLevel);
+        }
+      }
+      this.animationFrameId = requestAnimationFrame(tick);
+    };
+
+    this.animationFrameId = requestAnimationFrame(tick);
+  }
+
+  private describeCaptureError(e: unknown): Error {
+    if (!(e instanceof Error)) return new Error(String(e));
+    switch (e.name) {
+      case 'NotAllowedError':
+        return new Error('Microphone permission was denied. Allow microphone access for this site and try again.');
+      case 'NotReadableError':
+      case 'AbortError':
+        return new Error('The audio interface is busy or unavailable (another app or tab may be using it). Close other apps and try again.');
+      case 'NotFoundError':
+        return new Error('No microphone or audio interface was found.');
+      case 'OverconstrainedError':
+        return new Error('The selected audio input does not support the requested settings.');
+      default:
+        return e;
     }
   }
 
@@ -369,6 +649,44 @@ export class AudioService {
     this.callbacks.onConnectionChange?.('disconnected');
   }
 
+  private async teardownLocalPipeline(unpublish: boolean): Promise<void> {
+    if (this.animationFrameId !== null) {
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = null;
+    }
+
+    if (this.localAudioTrack) {
+      if (unpublish && this.room && this.room.state === ConnectionState.Connected) {
+        try {
+          await this.room.localParticipant.unpublishTrack(this.localAudioTrack, true);
+        } catch {}
+      }
+      try {
+        this.localAudioTrack.stop();
+      } catch {}
+      this.localAudioTrack = null;
+    }
+
+    if (this.rawInputStream) {
+      try {
+        this.rawInputStream.getTracks().forEach((t) => t.stop());
+      } catch {}
+      this.rawInputStream = null;
+    }
+
+    this.splitterNode = null;
+    this.monoGainNode = null;
+    this.channelAnalysers = null;
+    this.analyser = null;
+
+    if (this.audioContext && this.audioContext.state !== 'closed') {
+      try {
+        await this.audioContext.close();
+      } catch {}
+      this.audioContext = null;
+    }
+  }
+
   private cleanup(): void {
     if (this.animationFrameId !== null) {
       cancelAnimationFrame(this.animationFrameId);
@@ -381,6 +699,18 @@ export class AudioService {
       } catch {}
       this.audioContext = null;
     }
+
+    if (this.rawInputStream) {
+      try {
+        this.rawInputStream.getTracks().forEach((t) => t.stop());
+      } catch {}
+      this.rawInputStream = null;
+    }
+
+    this.splitterNode = null;
+    this.monoGainNode = null;
+    this.channelAnalysers = null;
+    this.analyser = null;
 
     if (this.localAudioTrack) {
       try {

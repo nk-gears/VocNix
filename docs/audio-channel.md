@@ -237,12 +237,12 @@ To verify that the browser is actually sending and receiving mono over WebRTC:
 
 ---
 
-## 5. Automated Test Suite ([test_mono_stereo_audio.mjs](file:///Users/Nirmal/projects/appdews/VocNix/test_mono_stereo_audio.mjs))
+## 5. Automated Test Suite ([test_mono_stereo_audio.mjs](../tests/test_mono_stereo_audio.mjs))
 
 Run the automated integration test suite:
 
 ```bash
-node test_mono_stereo_audio.mjs
+node tests/test_mono_stereo_audio.mjs
 ```
 
 **Verifies:**
