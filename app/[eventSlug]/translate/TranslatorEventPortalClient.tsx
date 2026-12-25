@@ -267,6 +267,7 @@ export default function TranslatorEventPortalClient({
                   <Link
                     key={lang.id}
                     href={lang.href}
+                    prefetch={false}
                     className="group p-4 rounded-2xl bg-slate-950/80 hover:bg-emerald-500/15 border border-slate-800 hover:border-emerald-500/60 transition flex items-center justify-between shadow-sm active:scale-[0.99]"
                   >
                     <div className="space-y-1 text-left">

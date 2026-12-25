@@ -79,6 +79,7 @@ export async function POST(req: NextRequest) {
       organizationId: event.organization_id,
       eventLiveKitConfigId: event.livekit_config_id ?? null,
       orgLiveKitConfigId: event.organization?.livekit_config_id ?? null,
+      skipDbLookup: true,
     });
     if (!livekitConfig.isConfigured) {
       return NextResponse.json(

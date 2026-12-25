@@ -678,6 +678,17 @@ async function syncOrganizationAdminAccount(params: {
   return adminProfile;
 }
 
+const lastIdleSweepByKey = new Map<string, number>();
+let missingHeartbeatColUntil = 0;
+let missingLiveKitTableUntil = 0;
+const SCHEMA_NEG_CACHE_MS = 5 * 60 * 1000;
+const IDLE_SWEEP_THROTTLE_MS = 30 * 1000;
+
+function isMissingRelationError(err: any, tableName: string): boolean {
+  const msg = String(err?.message || err?.details || '').toLowerCase();
+  return msg.includes(tableName.toLowerCase()) && (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('could not find'));
+}
+
 export const Repository = {
   // ORGANIZATIONS
   async getOrganization(orgId: string): Promise<Organization | null> {
@@ -1417,30 +1428,28 @@ export const Repository = {
         };
         store.translatorSessions.set(session.id, session);
 
-        const { error: insertErr } = await admin.from('translator_sessions').insert({
+        const sessionRowBase: Record<string, any> = {
           id: session.id,
           translation_room_id: session.translation_room_id,
           translator_id: session.translator_id || null,
           status: session.status,
           started_at: session.started_at,
-          last_heartbeat_at: session.last_heartbeat_at,
           duration_seconds: session.duration_seconds,
           created_at: session.created_at,
-        });
-        if (insertErr && isSchemaColumnError(insertErr)) {
-          await admin.from('translator_sessions').insert({
-            id: session.id,
-            translation_room_id: session.translation_room_id,
-            translator_id: session.translator_id || null,
-            status: session.status,
-            started_at: session.started_at,
-            duration_seconds: session.duration_seconds,
-            created_at: session.created_at,
-          });
+        };
+        const tryHeartbeat = Date.now() >= missingHeartbeatColUntil;
+        const { error: insertErr } = await admin.from('translator_sessions').insert(
+          tryHeartbeat ? { ...sessionRowBase, last_heartbeat_at: session.last_heartbeat_at } : sessionRowBase
+        );
+        if (insertErr && tryHeartbeat && isSchemaColumnError(insertErr)) {
+          missingHeartbeatColUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+          await admin.from('translator_sessions').insert(sessionRowBase);
         }
 
-        await admin.from('translation_rooms').update({ status: 'live', updated_at: now }).eq('id', roomId);
-        await admin.from('events').update({ status: 'live', updated_at: now }).eq('id', room.event_id).eq('status', 'scheduled');
+        await Promise.all([
+          admin.from('translation_rooms').update({ status: 'live', updated_at: now }).eq('id', roomId),
+          admin.from('events').update({ status: 'live', updated_at: now }).eq('id', room.event_id).eq('status', 'scheduled'),
+        ]);
 
         room.status = 'live';
         room.updated_at = now;
@@ -1547,11 +1556,13 @@ export const Repository = {
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
+        const tryHeartbeat = Date.now() >= missingHeartbeatColUntil;
         const { error: hbErr } = await admin
           .from('translator_sessions')
-          .update({ status: 'live', paused_at: null, last_heartbeat_at: now })
+          .update(tryHeartbeat ? { status: 'live', paused_at: null, last_heartbeat_at: now } : { status: 'live', paused_at: null })
           .eq('id', sessionId);
-        if (hbErr && isSchemaColumnError(hbErr)) {
+        if (hbErr && tryHeartbeat && isSchemaColumnError(hbErr)) {
+          missingHeartbeatColUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
           await admin
             .from('translator_sessions')
             .update({ status: 'live', paused_at: null })
@@ -1730,22 +1741,34 @@ export const Repository = {
   async expireStaleTranslatorSessions(roomIds?: string[]): Promise<number> {
     const TRANSLATOR_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
     const nowMs = Date.now();
+    const throttleKey = roomIds && roomIds.length > 0 ? roomIds.slice().sort().join(',') : '__all__';
+    const lastSweep = lastIdleSweepByKey.get(throttleKey) || 0;
+    if (nowMs - lastSweep < IDLE_SWEEP_THROTTLE_MS) {
+      return 0;
+    }
+    lastIdleSweepByKey.set(throttleKey, nowMs);
     let expiredCount = 0;
 
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
         try {
+          const tryHeartbeat = nowMs >= missingHeartbeatColUntil;
           let sessQuery = admin
             .from('translator_sessions')
-            .select('id, translation_room_id, started_at, last_heartbeat_at')
+            .select(
+              tryHeartbeat
+                ? 'id, translation_room_id, started_at, last_heartbeat_at'
+                : 'id, translation_room_id, started_at'
+            )
             .eq('status', 'live');
           if (roomIds && roomIds.length > 0) {
             sessQuery = sessQuery.in('translation_room_id', roomIds);
           }
 
           let { data: liveSessions, error: sessErr } = await sessQuery;
-          if (sessErr && isSchemaColumnError(sessErr)) {
+          if (sessErr && tryHeartbeat && isSchemaColumnError(sessErr)) {
+            missingHeartbeatColUntil = nowMs + SCHEMA_NEG_CACHE_MS;
             let fallbackQuery = admin
               .from('translator_sessions')
               .select('id, translation_room_id, started_at')
@@ -5135,6 +5158,7 @@ export const Repository = {
     organizationId?: string;
     eventLiveKitConfigId?: string | null;
     orgLiveKitConfigId?: string | null;
+    skipDbLookup?: boolean;
   }): Promise<LiveKitConfig & { configId?: string; configName?: string; source: 'event' | 'organization' | 'default' | 'env' }> {
     syncStoreFromDiskIfNeeded(store);
 
@@ -5142,20 +5166,22 @@ export const Repository = {
     let orgCfgId = params.orgLiveKitConfigId ?? null;
     let orgId = params.organizationId;
 
-    if (params.eventId && eventCfgId === null) {
-      const evt = await this.getEventById(params.eventId);
-      if (evt) {
-        eventCfgId = evt.livekit_config_id ?? null;
-        if (!orgId) orgId = evt.organization_id;
-        if (orgCfgId === null && evt.organization) {
-          orgCfgId = evt.organization.livekit_config_id ?? null;
+    if (!params.skipDbLookup) {
+      if (params.eventId && params.eventLiveKitConfigId === undefined) {
+        const evt = await this.getEventById(params.eventId);
+        if (evt) {
+          eventCfgId = evt.livekit_config_id ?? null;
+          if (!orgId) orgId = evt.organization_id;
+          if (params.orgLiveKitConfigId === undefined && evt.organization) {
+            orgCfgId = evt.organization.livekit_config_id ?? null;
+          }
         }
       }
-    }
-    if (orgId && orgCfgId === null) {
-      const org = await this.getOrganization(orgId);
-      if (org) {
-        orgCfgId = org.livekit_config_id ?? null;
+      if (orgId && params.orgLiveKitConfigId === undefined && orgCfgId === null) {
+        const org = await this.getOrganization(orgId);
+        if (org) {
+          orgCfgId = org.livekit_config_id ?? null;
+        }
       }
     }
 
@@ -5185,7 +5211,7 @@ export const Repository = {
       }
     }
 
-    if (isSupabaseConfigured()) {
+    if (isSupabaseConfigured() && Date.now() >= missingLiveKitTableUntil) {
       const admin = getSupabaseAdmin();
       if (admin) {
         try {
@@ -5194,13 +5220,15 @@ export const Repository = {
             .select('id, name, url, api_key, api_secret, is_default, created_at, updated_at')
             .eq('is_default', true)
             .maybeSingle();
-          if (!error && data) {
+          if (error && isMissingRelationError(error, 'livekit_configs')) {
+            missingLiveKitTableUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+          } else if (!error && data) {
             const resolved = toResolved(data as LiveKitServerConfig, 'default');
             if (resolved.isConfigured) return resolved;
           }
         } catch {}
       }
-    } else if (store.livekitConfigs) {
+    } else if (!isSupabaseConfigured() && store.livekitConfigs) {
       const localDefault = Array.from(store.livekitConfigs.values()).find((c) => c.is_default);
       if (localDefault) {
         const resolved = toResolved(localDefault, 'default');

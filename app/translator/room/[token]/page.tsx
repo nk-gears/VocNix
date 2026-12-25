@@ -202,11 +202,19 @@ export default function TranslatorRoomPage() {
         payload.translatorPassword = passwordAttempt.trim();
       }
 
-      const res = await fetch('/api/livekit/translator-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      let res: Response;
+      try {
+        res = await fetch('/api/livekit/translator-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -311,7 +319,7 @@ export default function TranslatorRoomPage() {
       } catch {}
     };
     fetchStats();
-    const interval = setInterval(fetchStats, 1500);
+    const interval = setInterval(fetchStats, 4000);
     return () => {
       isMounted = false;
       clearInterval(interval);

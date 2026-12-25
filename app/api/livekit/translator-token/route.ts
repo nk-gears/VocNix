@@ -89,8 +89,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. Enforce usage limits
-    const usage = await Repository.getOrganizationUsage(event.organization_id);
+    // 3 & 4. Check usage limits and resolve LiveKit server config in parallel (no redundant DB lookups)
+    const [usage, livekitConfig] = await Promise.all([
+      Repository.getOrganizationUsage(event.organization_id),
+      Repository.resolveEffectiveLiveKitConfig({
+        eventId: event.id,
+        organizationId: event.organization_id,
+        eventLiveKitConfigId: event.livekit_config_id ?? null,
+        orgLiveKitConfigId: organization?.livekit_config_id ?? null,
+        skipDbLookup: true,
+      }),
+    ]);
     if (usage.isLimitExceeded) {
       return NextResponse.json(
         {
@@ -100,14 +109,6 @@ export async function POST(req: NextRequest) {
         { status: 403 }
       );
     }
-
-    // 4. Resolve effective LiveKit server config (event -> org -> platform default -> .env)
-    const livekitConfig = await Repository.resolveEffectiveLiveKitConfig({
-      eventId: event.id,
-      organizationId: event.organization_id,
-      eventLiveKitConfigId: event.livekit_config_id ?? null,
-      orgLiveKitConfigId: organization?.livekit_config_id ?? null,
-    });
     if (!livekitConfig.isConfigured) {
       return NextResponse.json(
         {
