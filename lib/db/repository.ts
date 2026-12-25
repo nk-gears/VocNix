@@ -1837,7 +1837,7 @@ export const Repository = {
   // AUDIENCE LISTENERS (Accurate Unique Counting & Real-time Stale Eviction)
   async recalculateRoomListenerCount(roomId: string): Promise<number> {
     const now = new Date().toISOString();
-    const staleThresholdMs = Date.now() - 35 * 1000; // 35-second heartbeat window
+    const staleThresholdMs = Date.now() - 75 * 1000; // 75-second heartbeat window (matches jittered 30s heartbeat)
 
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
@@ -1857,16 +1857,20 @@ export const Repository = {
         const uniqueKeys = new Set(sessions.map((s: any) => s.session_key));
         const count = uniqueKeys.size;
 
-        await admin
-          .from('translation_rooms')
-          .update({ active_listener_count: count, updated_at: now })
-          .eq('id', roomId);
+        // Only write when listener count actually changed, and do not touch updated_at
+        // (so audience reads never mask an idle translator session before migration 012).
+        const cachedRoom = store.translationRooms.get(roomId);
+        if (!cachedRoom || cachedRoom.active_listener_count !== count) {
+          await admin
+            .from('translation_rooms')
+            .update({ active_listener_count: count })
+            .eq('id', roomId)
+            .neq('active_listener_count', count);
+        }
 
-        const room = store.translationRooms.get(roomId);
-        if (room) {
-          room.active_listener_count = count;
-          room.updated_at = now;
-          store.translationRooms.set(roomId, room);
+        if (cachedRoom) {
+          cachedRoom.active_listener_count = count;
+          store.translationRooms.set(roomId, cachedRoom);
         }
 
         return count;

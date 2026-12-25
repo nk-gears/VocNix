@@ -308,7 +308,7 @@ export default function AudienceListenPage() {
     };
 
     syncAnnouncements();
-    const pollMs = audioConnected ? 15000 : 5000;
+    const pollMs = audioConnected ? 45000 : 15000;
     const intervalTimer = setInterval(syncAnnouncements, pollMs);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -376,13 +376,14 @@ export default function AudienceListenPage() {
     };
   }, []);
 
-  // 4. Real-time authoritative listener count synchronization (every 2.5 seconds)
+  // 4. Authoritative listener count sync via jittered 30s heartbeat (heartbeat returns live listener count)
+  //    Reduces per-listener polling by ~10x for Supabase Free & Vercel scalability.
   useEffect(() => {
     if (!lockedLanguage?.roomId || !audioConnected) return;
 
-    const syncStats = async () => {
+    const syncStatsOnce = async () => {
       try {
-        const res = await fetch(`/api/rooms/${lockedLanguage.roomId}/stats`, { cache: 'no-store' });
+        const res = await fetch(`/api/rooms/${lockedLanguage.roomId}/stats`);
         const data = await res.json();
         if (data.success && typeof data.listenerCount === 'number') {
           setListenerCount(data.listenerCount);
@@ -390,32 +391,7 @@ export default function AudienceListenPage() {
       } catch {}
     };
 
-    syncStats();
-    const statsTimer = setInterval(syncStats, 2500);
-
-    // Resume playback & refresh stats/heartbeat immediately when returning from idle/background on mobile
-    const handleVisibilityReturn = () => {
-      if (document.visibilityState === 'visible') {
-        if (audioElementRef.current && audioElementRef.current.paused && !isMuted) {
-          audioElementRef.current.play().catch(() => {});
-        }
-        syncStats();
-        if (sessionKeyRef.current) {
-          fetch('/api/audience/heartbeat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              roomId: lockedLanguage.roomId,
-              sessionKey: sessionKeyRef.current,
-            }),
-          }).catch(() => {});
-        }
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityReturn);
-
-    // Keep heartbeat alive every 10s
-    const heartbeatTimer = setInterval(async () => {
+    const sendHeartbeat = async () => {
       try {
         if (!sessionKeyRef.current) return;
         const res = await fetch('/api/audience/heartbeat', {
@@ -431,12 +407,39 @@ export default function AudienceListenPage() {
           setListenerCount(data.listeners);
         }
       } catch {}
-    }, 10000);
+    };
+
+    syncStatsOnce();
+
+    // Jittered 30s heartbeat (27s–33s) to spread concurrent listeners smoothly across time
+    let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+    let isCancelled = false;
+    const scheduleNextHeartbeat = () => {
+      const jitterMs = Math.floor(Math.random() * 6000) - 3000; // ±3s
+      heartbeatTimer = setTimeout(async () => {
+        if (isCancelled) return;
+        await sendHeartbeat();
+        if (!isCancelled) scheduleNextHeartbeat();
+      }, 30000 + jitterMs);
+    };
+    scheduleNextHeartbeat();
+
+    // Resume playback & refresh stats/heartbeat immediately when returning from idle/background on mobile
+    const handleVisibilityReturn = () => {
+      if (document.visibilityState === 'visible') {
+        if (audioElementRef.current && audioElementRef.current.paused && !isMuted) {
+          audioElementRef.current.play().catch(() => {});
+        }
+        syncStatsOnce();
+        sendHeartbeat();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityReturn);
 
     return () => {
+      isCancelled = true;
       document.removeEventListener('visibilitychange', handleVisibilityReturn);
-      clearInterval(statsTimer);
-      clearInterval(heartbeatTimer);
+      if (heartbeatTimer) clearTimeout(heartbeatTimer);
     };
   }, [lockedLanguage?.roomId, audioConnected, isMuted]);
 
