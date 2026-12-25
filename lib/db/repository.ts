@@ -19,8 +19,11 @@ import {
   UserRole,
   OrgStatus,
   RoomAnnouncement,
+  LiveKitServerConfig,
+  PublicLiveKitServerConfig,
 } from '@/lib/types/database';
 import { getSupabaseAdmin, isSupabaseConfigured } from './supabase';
+import { getLiveKitConfig, normalizeLiveKitConfig, LiveKitConfig } from '@/lib/livekit/tokenService';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 
 // In-memory persistent state for local development when external Supabase is not yet provisioned
@@ -40,6 +43,7 @@ interface DataStore {
   passwords: Map<string, string>;
   systemSettings: Map<string, any>;
   roomAnnouncements: Map<string, RoomAnnouncement>;
+  livekitConfigs: Map<string, LiveKitServerConfig>;
 }
 
 declare global {
@@ -76,6 +80,7 @@ function persistStoreToDisk(s: DataStore) {
       translatorAssignments: Array.from(s.translatorAssignments.entries()),
       systemSettings: Array.from(s.systemSettings ? s.systemSettings.entries() : []),
       roomAnnouncements: Array.from(s.roomAnnouncements ? s.roomAnnouncements.entries() : []),
+      livekitConfigs: Array.from(s.livekitConfigs ? s.livekitConfigs.entries() : []),
     };
     fs.writeFileSync(filePath, JSON.stringify(dataToSave, null, 2), 'utf8');
     try { lastStoreLoadTime = fs.statSync(filePath).mtimeMs; } catch {}
@@ -161,6 +166,13 @@ function loadStoreFromDisk(s: DataStore) {
         s.roomAnnouncements.set(id, ann);
       }
     }
+    if (parsed.livekitConfigs && Array.isArray(parsed.livekitConfigs)) {
+      if (!s.livekitConfigs) s.livekitConfigs = new Map();
+      s.livekitConfigs.clear();
+      for (const [id, cfg] of parsed.livekitConfigs) {
+        s.livekitConfigs.set(id, cfg);
+      }
+    }
   } catch (err) {
     console.warn('[Repository] Failed to load store from disk:', err);
   }
@@ -183,6 +195,7 @@ function initMemoryStore(): DataStore {
     passwords: new Map(),
     systemSettings: new Map(),
     roomAnnouncements: new Map(),
+    livekitConfigs: new Map(),
   };
 
   const defaultSuperAdmin: Profile = {
@@ -1918,9 +1931,16 @@ export const Repository = {
     isDemo: boolean;
     lastUsageResetAt?: string;
   }> {
-    const org = await this.getOrganization(organizationId);
+    const supabaseReady = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    const [org, plans, usageRes] = await Promise.all([
+      this.getOrganization(organizationId),
+      this.getPlans(),
+      supabaseReady
+        ? supabaseReady.from('usage_records').select('*').eq('organization_id', organizationId)
+        : Promise.resolve({ data: null }),
+    ]);
+
     const isDemo = isDemoOrganization(org);
-    const plans = await this.getPlans();
     const plan =
       mapPlanIdentifier(org?.plan_slug || org?.plan_id, plans) ||
       (org?.plan_id ? store.plans.get(org.plan_id) : undefined) ||
@@ -1939,101 +1959,96 @@ export const Repository = {
     let isBroadcasting = false;
     let activeBroadcastStartedAt: string | null = null;
 
-    if (isSupabaseConfigured()) {
-      const admin = getSupabaseAdmin();
-      if (admin) {
-        // 1. Fetch completed usage records
-        const { data } = await admin.from('usage_records').select('*').eq('organization_id', organizationId);
-        if (data && data.length > 0) {
-          records = data as UsageRecord[];
-        }
+    if (supabaseReady) {
+      const admin = supabaseReady;
+      if (usageRes?.data && usageRes.data.length > 0) {
+        records = usageRes.data as UsageRecord[];
+      }
 
-        // Auto-prune records older than effectiveUsageCutoff (rolling 24h for demos, or prior to manual reset)
-        if (effectiveUsageCutoff > 0 && records.length > 0) {
-          const expiredRecords = records.filter(r => new Date(r.recorded_at).getTime() < effectiveUsageCutoff);
-          if (expiredRecords.length > 0) {
-            const expiredIds = expiredRecords.map(r => r.id);
-            try {
-              await admin.from('usage_records').delete().in('id', expiredIds);
-              for (const expId of expiredIds) {
-                store.usageRecords.delete(expId);
-              }
-            } catch (err) {
-              console.warn('[Repository] Failed to delete expired usage records:', err);
-            }
+      // Auto-prune records older than effectiveUsageCutoff (non-blocking)
+      if (effectiveUsageCutoff > 0 && records.length > 0) {
+        const expiredRecords = records.filter(r => new Date(r.recorded_at).getTime() < effectiveUsageCutoff);
+        if (expiredRecords.length > 0) {
+          const expiredIds = expiredRecords.map(r => r.id);
+          for (const expId of expiredIds) {
+            store.usageRecords.delete(expId);
           }
+          admin.from('usage_records').delete().in('id', expiredIds).then(() => {}, () => {});
+        }
+      }
+
+      // Resolve room IDs if not already passed by caller
+      let roomIds = precomputedRoomIds;
+      if (!roomIds || roomIds.length === 0) {
+        const { data: orgEvents } = await admin.from('events').select('id').eq('organization_id', organizationId);
+        const eventIds = (orgEvents || []).map((e: any) => e.id);
+        if (eventIds.length > 0) {
+          const { data: orgRooms } = await admin.from('translation_rooms').select('id').in('event_id', eventIds);
+          roomIds = (orgRooms || []).map((r: any) => r.id);
+        }
+      }
+
+      if (roomIds && roomIds.length > 0) {
+        // Fetch live translator sessions and audience sessions in parallel
+        let audQuery = admin
+          .from('audience_sessions')
+          .select('joined_at, left_at')
+          .in('translation_room_id', roomIds);
+        if (effectiveUsageCutoff > 0) {
+          audQuery = audQuery.gte('joined_at', new Date(effectiveUsageCutoff).toISOString());
         }
 
-        // 2. Resolve room IDs
-        let roomIds = precomputedRoomIds;
-        if (!roomIds || roomIds.length === 0) {
-          const { data: orgEvents } = await admin.from('events').select('id').eq('organization_id', organizationId);
-          const eventIds = (orgEvents || []).map((e: any) => e.id);
-
-          if (eventIds.length > 0) {
-            const { data: orgRooms } = await admin.from('translation_rooms').select('id').in('event_id', eventIds);
-            roomIds = (orgRooms || []).map((r: any) => r.id);
-          }
-        }
-
-        if (roomIds && roomIds.length > 0) {
-          // Check active live translator sessions
-          const { data: activeSessions } = await admin
+        const [activeRes, audRes] = await Promise.all([
+          admin
             .from('translator_sessions')
             .select('id, started_at')
             .in('translation_room_id', roomIds)
-            .eq('status', 'live');
+            .eq('status', 'live'),
+          audQuery,
+        ]);
 
-          if (activeSessions && activeSessions.length > 0) {
-            for (const s of activeSessions) {
-              if (s.started_at) {
-                const sTime = new Date(s.started_at).getTime();
-                const elapsedSec = Math.max(0, Math.floor((now - sTime) / 1000));
+        const activeSessions = activeRes.data;
+        if (activeSessions && activeSessions.length > 0) {
+          for (const s of activeSessions) {
+            if (s.started_at) {
+              const sTime = new Date(s.started_at).getTime();
+              const elapsedSec = Math.max(0, Math.floor((now - sTime) / 1000));
 
-                // If demo account session is older than 4 hours, auto-close stale session
-                if (isDemo && elapsedSec > 4 * 3600) {
-                  try {
-                    await admin
-                      .from('translator_sessions')
-                      .update({ status: 'stopped', ended_at: new Date(sTime + 4 * 3600 * 1000).toISOString() })
-                      .eq('id', s.id);
-                  } catch {}
-                  continue;
+              if (isDemo && elapsedSec > 4 * 3600) {
+                admin
+                  .from('translator_sessions')
+                  .update({ status: 'stopped', ended_at: new Date(sTime + 4 * 3600 * 1000).toISOString() })
+                  .eq('id', s.id)
+                  .then(() => {}, () => {});
+                continue;
+              }
+
+              if (elapsedSec < 12 * 3600) {
+                isBroadcasting = true;
+                if (!activeBroadcastStartedAt || sTime < new Date(activeBroadcastStartedAt).getTime()) {
+                  activeBroadcastStartedAt = s.started_at;
                 }
-
-                // Only count active if within last 12 hours
-                if (elapsedSec < 12 * 3600) {
-                  isBroadcasting = true;
-                  if (!activeBroadcastStartedAt || sTime < new Date(activeBroadcastStartedAt).getTime()) {
-                    activeBroadcastStartedAt = s.started_at;
-                  }
-                  liveMinutes += elapsedSec / 60;
-                }
+                liveMinutes += elapsedSec / 60;
               }
             }
           }
+        }
 
-          // 3. Calculate audience listening duration
-          const { data: audSessions } = await admin
-            .from('audience_sessions')
-            .select('joined_at, left_at')
-            .in('translation_room_id', roomIds);
-
-          if (audSessions && audSessions.length > 0) {
-            let totalAudienceSecs = 0;
-            for (const a of audSessions) {
-              if (a.joined_at) {
-                const start = new Date(a.joined_at).getTime();
-                if (effectiveUsageCutoff > 0 && start < effectiveUsageCutoff) continue;
-                const end = a.left_at ? new Date(a.left_at).getTime() : now;
-                const dur = Math.max(0, Math.floor((end - start) / 1000));
-                if (dur < 24 * 3600) {
-                  totalAudienceSecs += dur;
-                }
+        const audSessions = audRes.data;
+        if (audSessions && audSessions.length > 0) {
+          let totalAudienceSecs = 0;
+          for (const a of audSessions) {
+            if (a.joined_at) {
+              const start = new Date(a.joined_at).getTime();
+              if (effectiveUsageCutoff > 0 && start < effectiveUsageCutoff) continue;
+              const end = a.left_at ? new Date(a.left_at).getTime() : now;
+              const dur = Math.max(0, Math.floor((end - start) / 1000));
+              if (dur < 24 * 3600) {
+                totalAudienceSecs += dur;
               }
             }
-            audienceListeningMinutes = Number((totalAudienceSecs / 60).toFixed(2));
           }
+          audienceListeningMinutes = Number((totalAudienceSecs / 60).toFixed(2));
         }
       }
     }
@@ -2121,17 +2136,75 @@ export const Repository = {
     const liveRooms = rooms.filter((r) => r.status === 'live');
     const roomIds = rooms.map((r) => r.id);
 
-    // Map each room's authoritative active listener count (evicting stale and deduplicating)
     const roomListenerCounts: Record<string, number> = {};
     let totalLiveListeners = 0;
 
-    for (const r of rooms) {
-      const liveCount = await this.recalculateRoomListenerCount(r.id);
-      roomListenerCounts[r.id] = liveCount;
-      totalLiveListeners += liveCount;
-    }
+    // Fetch batched active listener counts AND org usage in parallel (eliminates 2*N sequential waterfall)
+    const admin = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+    const countPromise = (async () => {
+      if (roomIds.length === 0) return;
 
-    const usage = await this.getOrganizationUsage(organizationId, roomIds);
+      if (admin) {
+        const { data: activeRows } = await admin
+          .from('audience_sessions')
+          .select('translation_room_id, session_key')
+          .in('translation_room_id', roomIds)
+          .is('left_at', null);
+
+        const keysByRoom = new Map<string, Set<string>>();
+        for (const row of activeRows || []) {
+          const rid = (row as any).translation_room_id;
+          const sk = (row as any).session_key;
+          if (!rid || !sk) continue;
+          let set = keysByRoom.get(rid);
+          if (!set) {
+            set = new Set<string>();
+            keysByRoom.set(rid, set);
+          }
+          set.add(sk);
+        }
+
+        const now = new Date().toISOString();
+        const changedUpdates: Promise<any>[] = [];
+        for (const r of rooms) {
+          const liveCount = keysByRoom.get(r.id)?.size || 0;
+          roomListenerCounts[r.id] = liveCount;
+          totalLiveListeners += liveCount;
+          if ((r.active_listener_count || 0) !== liveCount) {
+            const cachedRoom = store.translationRooms.get(r.id);
+            if (cachedRoom) {
+              cachedRoom.active_listener_count = liveCount;
+              cachedRoom.updated_at = now;
+              store.translationRooms.set(r.id, cachedRoom);
+            }
+            changedUpdates.push(
+              Promise.resolve(
+                admin
+                  .from('translation_rooms')
+                  .update({ active_listener_count: liveCount, updated_at: now })
+                  .eq('id', r.id)
+              )
+            );
+          }
+        }
+        if (changedUpdates.length > 0) {
+          await Promise.allSettled(changedUpdates);
+        }
+        return;
+      }
+
+      // Offline/local memory fallback
+      for (const r of rooms) {
+        const liveCount = await this.recalculateRoomListenerCount(r.id);
+        roomListenerCounts[r.id] = liveCount;
+        totalLiveListeners += liveCount;
+      }
+    })();
+
+    const [, usage] = await Promise.all([
+      countPromise,
+      this.getOrganizationUsage(organizationId, roomIds),
+    ]);
 
     const isBroadcasting = usage.isBroadcasting || liveRooms.length > 0 || activeEvents.length > 0;
     const activeBroadcastStartedAt = usage.activeBroadcastStartedAt || (liveRooms.length > 0 ? liveRooms[0].updated_at : null) || (activeEvents.length > 0 ? activeEvents[0].updated_at : null);
@@ -2172,6 +2245,8 @@ export const Repository = {
     plan_id: string;
     is_demo: boolean;
     isDemo: boolean;
+    livekit_config_id: string | null;
+    livekitConfigId: string | null;
     last_usage_reset_at: string;
   }>): Promise<Organization | null> {
     const now = new Date().toISOString();
@@ -2194,6 +2269,13 @@ export const Repository = {
     }
     if (updates.last_usage_reset_at !== undefined) {
       org.last_usage_reset_at = updates.last_usage_reset_at;
+    }
+    const isLiveKitConfigUpdated = updates.livekit_config_id !== undefined || updates.livekitConfigId !== undefined;
+    if (isLiveKitConfigUpdated) {
+      const rawCfgId = updates.livekit_config_id !== undefined ? updates.livekit_config_id : updates.livekitConfigId;
+      const normalizedCfgId = typeof rawCfgId === 'string' && rawCfgId.trim() ? rawCfgId.trim() : null;
+      org.livekit_config_id = normalizedCfgId;
+      org.livekitConfigId = normalizedCfgId;
     }
 
     if (updates.plan_id !== undefined) {
@@ -2245,6 +2327,7 @@ export const Repository = {
           ...(org.plan_slug !== undefined ? { plan_slug: org.plan_slug } : {}),
           ...(org.is_demo !== undefined ? { is_demo: org.is_demo } : {}),
           ...(org.last_usage_reset_at !== undefined ? { last_usage_reset_at: org.last_usage_reset_at } : {}),
+          ...(isLiveKitConfigUpdated ? { livekit_config_id: org.livekit_config_id ?? null } : {}),
         };
 
         let { data, error } = await admin
@@ -2342,6 +2425,8 @@ export const Repository = {
             admin_user_id: (data as any).admin_user_id || org.admin_user_id,
             is_demo: (data as any).is_demo !== undefined ? (data as any).is_demo : org.is_demo,
             isDemo: (data as any).is_demo !== undefined ? (data as any).is_demo : org.is_demo,
+            livekit_config_id: (data as any).livekit_config_id !== undefined ? (data as any).livekit_config_id : (org.livekit_config_id ?? null),
+            livekitConfigId: (data as any).livekit_config_id !== undefined ? (data as any).livekit_config_id : (org.livekit_config_id ?? null),
             last_usage_reset_at: (data as any).last_usage_reset_at || org.last_usage_reset_at,
           });
         }
@@ -2456,6 +2541,8 @@ export const Repository = {
     useMono?: boolean;
     translator_password?: string;
     translatorPassword?: string;
+    livekit_config_id?: string | null;
+    livekitConfigId?: string | null;
   }): Promise<Event | null> {
     syncStoreFromDiskIfNeeded(store);
     const now = new Date().toISOString();
@@ -2470,6 +2557,11 @@ export const Repository = {
           ? rawUpdatedPass.trim()
           : deriveDefaultEventTranslatorPassword(eventId))
       : undefined;
+    const isLiveKitCfgUpdated = updates.livekit_config_id !== undefined || updates.livekitConfigId !== undefined;
+    const rawEvtCfgId = updates.livekit_config_id !== undefined ? updates.livekit_config_id : updates.livekitConfigId;
+    const resolvedLiveKitCfgId = isLiveKitCfgUpdated
+      ? (typeof rawEvtCfgId === 'string' && rawEvtCfgId.trim() ? rawEvtCfgId.trim() : null)
+      : undefined;
 
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
@@ -2482,6 +2574,7 @@ export const Repository = {
         if (updates.status !== undefined) updateData.status = updates.status;
         if (resolvedMono !== undefined) updateData.use_mono = resolvedMono;
         if (resolvedPassUpdate !== undefined) updateData.translator_password = resolvedPassUpdate;
+        if (isLiveKitCfgUpdated) updateData.livekit_config_id = resolvedLiveKitCfgId ?? null;
 
         let { data, error } = await admin
           .from('events')
@@ -2490,27 +2583,20 @@ export const Repository = {
           .select('*')
           .single();
 
-        if (error && isSchemaColumnError(error) && (resolvedPassUpdate !== undefined || resolvedMono !== undefined)) {
-          delete updateData.translator_password;
-          const retryWithoutPass = await admin
-            .from('events')
-            .update(updateData)
-            .eq('id', eventId)
-            .select('*')
-            .single();
-          if (retryWithoutPass.error && isSchemaColumnError(retryWithoutPass.error) && resolvedMono !== undefined) {
-            delete updateData.use_mono;
-            const retry = await admin
-              .from('events')
-              .update(updateData)
-              .eq('id', eventId)
-              .select('*')
-              .single();
-            data = retry.data;
-            error = retry.error;
-          } else {
-            data = retryWithoutPass.data;
-            error = retryWithoutPass.error;
+        if (error && isSchemaColumnError(error)) {
+          for (const optionalCol of ['livekit_config_id', 'translator_password', 'use_mono']) {
+            if (!error || !isSchemaColumnError(error)) break;
+            if (optionalCol in updateData) {
+              delete updateData[optionalCol];
+              const retryRes: any = await admin
+                .from('events')
+                .update(updateData)
+                .eq('id', eventId)
+                .select('*')
+                .single();
+              data = retryRes.data;
+              error = retryRes.error;
+            }
           }
         }
 
@@ -2529,6 +2615,8 @@ export const Repository = {
             useMono: data.use_mono !== undefined ? data.use_mono : resolvedMono ?? true,
             translator_password: effectivePass,
             translatorPassword: effectivePass,
+            livekit_config_id: (data as any).livekit_config_id !== undefined ? (data as any).livekit_config_id : (resolvedLiveKitCfgId ?? null),
+            livekitConfigId: (data as any).livekit_config_id !== undefined ? (data as any).livekit_config_id : (resolvedLiveKitCfgId ?? null),
           } as Event;
           store.events.set(eventId, finalEv);
           persistStoreToDisk(store);
@@ -2555,6 +2643,10 @@ export const Repository = {
       event.translator_password = defPass;
       event.translatorPassword = defPass;
     }
+    if (isLiveKitCfgUpdated) {
+      event.livekit_config_id = resolvedLiveKitCfgId ?? null;
+      event.livekitConfigId = resolvedLiveKitCfgId ?? null;
+    }
     event.updated_at = now;
     store.events.set(eventId, event);
     await this.logActivity(event.organization_id, 'EVENT_UPDATED', `Event "${event.title}" was updated (status: ${event.status})`);
@@ -2563,17 +2655,68 @@ export const Repository = {
   },
 
   // 3. MANAGE LANGUAGES FOR EVENT
-  async addEventLanguage(eventId: string, lang: { code: string; name: string }): Promise<TranslationRoom> {
+  async addEventLanguage(
+    eventId: string,
+    lang: { code: string; name: string }
+  ): Promise<TranslationRoom & { language?: EventLanguage }> {
     const event = await this.getEventById(eventId);
     if (!event) throw new Error('Event not found');
+
+    const normalizedCode = lang.code.toLowerCase().trim().replace(/[^a-z0-9_-]/g, '');
+    const normalizedName = lang.name.trim();
+    if (!normalizedCode || !normalizedName) {
+      const err: any = new Error('Valid language name and code are required.');
+      err.code = 'VALIDATION_ERROR';
+      throw err;
+    }
+
+    const existingLang = (event.languages || []).find(
+      (l) => l.language_code.toLowerCase().trim() === normalizedCode
+    );
+    if (existingLang) {
+      // Repair half-broken state if language exists without a corresponding room
+      const existingRoom = (event.rooms || []).find((r) => r.event_language_id === existingLang.id);
+      if (existingRoom) {
+        const err: any = new Error(
+          `${existingLang.language_name} (${normalizedCode.toUpperCase()}) is already added to this event.`
+        );
+        err.code = 'DUPLICATE_LANGUAGE';
+        throw err;
+      }
+
+      const repairNow = new Date().toISOString();
+      const repairRoom: TranslationRoom = {
+        id: randomUUID(),
+        event_id: eventId,
+        event_language_id: existingLang.id,
+        livekit_room_name: `evt_${eventId.slice(0, 8)}_lang_${normalizedCode}`,
+        secure_room_token: randomBytes(24).toString('hex'),
+        status: 'idle',
+        active_listener_count: 0,
+        created_at: repairNow,
+        updated_at: repairNow,
+      };
+      if (isSupabaseConfigured()) {
+        const admin = getSupabaseAdmin();
+        if (admin) {
+          const { error: repairErr } = await admin.from('translation_rooms').insert(repairRoom);
+          if (repairErr) {
+            throw new Error(`Supabase insert translation room failed: ${repairErr.message}`);
+          }
+        }
+      }
+      store.translationRooms.set(repairRoom.id, repairRoom);
+      persistStoreToDisk(store);
+      return { ...repairRoom, language: existingLang };
+    }
 
     const now = new Date().toISOString();
     const langId = randomUUID();
     const eventLang: EventLanguage = {
       id: langId,
       event_id: eventId,
-      language_code: lang.code.toLowerCase().trim(),
-      language_name: lang.name.trim(),
+      language_code: normalizedCode,
+      language_name: normalizedName,
       created_at: now,
     };
 
@@ -2603,7 +2746,16 @@ export const Repository = {
           language_name: eventLang.language_name,
           created_at: eventLang.created_at,
         });
-        if (langErr) throw new Error(`Supabase insert language failed: ${langErr.message}`);
+        if (langErr) {
+          if (String(langErr.message || '').toLowerCase().includes('duplicate')) {
+            const err: any = new Error(
+              `${normalizedName} (${normalizedCode.toUpperCase()}) is already added to this event.`
+            );
+            err.code = 'DUPLICATE_LANGUAGE';
+            throw err;
+          }
+          throw new Error(`Supabase insert language failed: ${langErr.message}`);
+        }
 
         const { error: roomErr } = await admin.from('translation_rooms').insert({
           id: room.id,
@@ -2616,16 +2768,20 @@ export const Repository = {
           created_at: room.created_at,
           updated_at: room.updated_at,
         });
-        if (roomErr) throw new Error(`Supabase insert translation room failed: ${roomErr.message}`);
+        if (roomErr) {
+          // Roll back event_languages so the user isn't permanently blocked by UNIQUE(event_id, language_code)
+          await admin.from('event_languages').delete().eq('id', eventLang.id);
+          throw new Error(`Supabase insert translation room failed: ${roomErr.message}`);
+        }
       }
     }
 
     store.eventLanguages.set(langId, eventLang);
     store.translationRooms.set(roomId, room);
 
-    await this.logActivity(event.organization_id, 'LANGUAGE_ADDED', `Added language "${lang.name}" to event "${event.title}"`);
+    await this.logActivity(event.organization_id, 'LANGUAGE_ADDED', `Added language "${normalizedName}" to event "${event.title}"`);
     persistStoreToDisk(store);
-    return room;
+    return { ...room, language: eventLang };
   },
 
   async removeEventLanguage(eventId: string, languageId: string): Promise<boolean> {
@@ -4334,6 +4490,7 @@ export const Repository = {
   },
 
   async createRoomAnnouncement(data: {
+    id?: string;
     roomId: string;
     senderName?: string;
     languageCode?: string;
@@ -4345,7 +4502,7 @@ export const Repository = {
     }
 
     const announcement: RoomAnnouncement = {
-      id: `ann_${randomUUID()}`,
+      id: data.id || `ann_${randomUUID()}`,
       room_id: data.roomId,
       sender_name: data.senderName || 'Translator',
       language_code: data.languageCode,
@@ -4401,5 +4558,506 @@ export const Repository = {
       .filter((a) => a.room_id === roomId)
       .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
       .slice(-limit);
+  },
+
+  // ========================================================
+  // LIVEKIT SERVER CONFIGURATION MANAGEMENT (Spec 008 / 011)
+  // ========================================================
+  async getLiveKitConfigs(): Promise<PublicLiveKitServerConfig[]> {
+    syncStoreFromDiskIfNeeded(store);
+    const toPublic = (row: LiveKitServerConfig): PublicLiveKitServerConfig => ({
+      id: row.id,
+      name: row.name,
+      url: row.url,
+      apiKey: row.api_key,
+      api_key: row.api_key,
+      isDefault: Boolean(row.is_default),
+      is_default: Boolean(row.is_default),
+      hasSecret: Boolean(row.api_secret),
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    });
+
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        try {
+          const { data, error } = await admin
+            .from('livekit_configs')
+            .select('id, name, url, api_key, is_default, created_at, updated_at')
+            .order('created_at', { ascending: true });
+          if (!error && Array.isArray(data)) {
+            return data.map((row: any) =>
+              toPublic({
+                ...row,
+                api_secret: 'stored',
+              })
+            );
+          }
+          if (error && !isSchemaColumnError(error) && !String(error.message || '').toLowerCase().includes('livekit_configs')) {
+            throw new Error(`Failed to fetch LiveKit configs: ${error.message}`);
+          }
+        } catch (err: any) {
+          if (!isNetworkError(err) && !String(err?.message || '').toLowerCase().includes('livekit_configs')) {
+            console.warn('[Repository] getLiveKitConfigs Supabase warning:', err?.message || err);
+          }
+        }
+      }
+    }
+
+    if (!store.livekitConfigs) return [];
+    return Array.from(store.livekitConfigs.values())
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+      .map(toPublic);
+  },
+
+  async getLiveKitConfigById(id: string): Promise<LiveKitServerConfig | null> {
+    syncStoreFromDiskIfNeeded(store);
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        try {
+          const { data, error } = await admin
+            .from('livekit_configs')
+            .select('id, name, url, api_key, api_secret, is_default, created_at, updated_at')
+            .eq('id', id)
+            .maybeSingle();
+          if (!error && data) return data as LiveKitServerConfig;
+        } catch {}
+      }
+    }
+    return store.livekitConfigs?.get(id) || null;
+  },
+
+  async createLiveKitConfig(input: {
+    name: string;
+    url: string;
+    apiKey: string;
+    apiSecret: string;
+    isDefault?: boolean;
+  }): Promise<PublicLiveKitServerConfig> {
+    syncStoreFromDiskIfNeeded(store);
+    if (!store.livekitConfigs) store.livekitConfigs = new Map();
+
+    const name = (input.name || '').trim();
+    const url = (input.url || '').trim().replace(/\/+$/, '');
+    const apiKey = (input.apiKey || '').trim();
+    const apiSecret = (input.apiSecret || '').trim();
+
+    if (!name) throw new Error('Server name is required.');
+    if (!/^wss?:\/\//i.test(url)) throw new Error('URL must start with ws:// or wss://.');
+    if (!apiKey) throw new Error('API key is required.');
+    if (!apiSecret) throw new Error('API secret is required.');
+
+    const now = new Date().toISOString();
+    const id = randomUUID();
+
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        const { count, error: countErr } = await admin
+          .from('livekit_configs')
+          .select('id', { count: 'exact', head: true });
+
+        if (!countErr) {
+          const shouldBeDefault = Boolean(input.isDefault) || (count ?? 0) === 0;
+          if (shouldBeDefault) {
+            await admin.from('livekit_configs').update({ is_default: false, updated_at: now }).eq('is_default', true);
+          }
+          const { data, error } = await admin
+            .from('livekit_configs')
+            .insert({
+              id,
+              name,
+              url,
+              api_key: apiKey,
+              api_secret: apiSecret,
+              is_default: shouldBeDefault,
+              created_at: now,
+              updated_at: now,
+            })
+            .select('id, name, url, api_key, is_default, created_at, updated_at')
+            .single();
+
+          if (error) {
+            throw new Error(`Failed to create LiveKit config in Supabase: ${error.message}`);
+          }
+          if (data) {
+            const fullCfg: LiveKitServerConfig = { ...(data as any), api_secret: apiSecret };
+            if (shouldBeDefault) {
+              for (const existing of store.livekitConfigs.values()) existing.is_default = false;
+            }
+            store.livekitConfigs.set(data.id, fullCfg);
+            persistStoreToDisk(store);
+            return {
+              id: data.id,
+              name: data.name,
+              url: data.url,
+              apiKey: data.api_key,
+              api_key: data.api_key,
+              isDefault: Boolean(data.is_default),
+              is_default: Boolean(data.is_default),
+              hasSecret: true,
+              created_at: data.created_at,
+              updated_at: data.updated_at,
+            };
+          }
+        } else if (!isSchemaColumnError(countErr) && !String(countErr.message || '').toLowerCase().includes('livekit_configs')) {
+          throw new Error(`Failed to query LiveKit configs in Supabase: ${countErr.message}`);
+        } else {
+          throw new Error(
+            'Supabase table public.livekit_configs is missing. Run supabase/migrations/011_livekit_configs.sql in the Supabase SQL Editor.'
+          );
+        }
+      }
+    }
+
+    const shouldBeDefault = Boolean(input.isDefault) || store.livekitConfigs.size === 0;
+    if (shouldBeDefault) {
+      for (const existing of store.livekitConfigs.values()) existing.is_default = false;
+    }
+    const row: LiveKitServerConfig = {
+      id,
+      name,
+      url,
+      api_key: apiKey,
+      api_secret: apiSecret,
+      is_default: shouldBeDefault,
+      created_at: now,
+      updated_at: now,
+    };
+    store.livekitConfigs.set(id, row);
+    persistStoreToDisk(store);
+
+    return {
+      id: row.id,
+      name: row.name,
+      url: row.url,
+      apiKey: row.api_key,
+      api_key: row.api_key,
+      isDefault: row.is_default,
+      is_default: row.is_default,
+      hasSecret: true,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  },
+
+  async updateLiveKitConfig(
+    id: string,
+    input: { name?: string; url?: string; apiKey?: string; apiSecret?: string }
+  ): Promise<PublicLiveKitServerConfig | null> {
+    syncStoreFromDiskIfNeeded(store);
+    if (!store.livekitConfigs) store.livekitConfigs = new Map();
+
+    const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+    if (input.name !== undefined) {
+      const cleanName = input.name.trim();
+      if (!cleanName) throw new Error('Server name cannot be empty.');
+      patch.name = cleanName;
+    }
+    if (input.url !== undefined) {
+      const cleanUrl = input.url.trim().replace(/\/+$/, '');
+      if (!/^wss?:\/\//i.test(cleanUrl)) throw new Error('URL must start with ws:// or wss://.');
+      patch.url = cleanUrl;
+    }
+    if (input.apiKey !== undefined) {
+      const cleanKey = input.apiKey.trim();
+      if (!cleanKey) throw new Error('API key cannot be empty.');
+      patch.api_key = cleanKey;
+    }
+    if (input.apiSecret !== undefined && input.apiSecret.trim()) {
+      patch.api_secret = input.apiSecret.trim();
+    }
+
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        const { data, error } = await admin
+          .from('livekit_configs')
+          .update(patch)
+          .eq('id', id)
+          .select('id, name, url, api_key, is_default, created_at, updated_at')
+          .maybeSingle();
+
+        if (!error && data) {
+          const existingLocal = store.livekitConfigs.get(id);
+          if (existingLocal) {
+            store.livekitConfigs.set(id, {
+              ...existingLocal,
+              ...data,
+              api_secret: patch.api_secret || existingLocal.api_secret,
+            });
+            persistStoreToDisk(store);
+          }
+          return {
+            id: data.id,
+            name: data.name,
+            url: data.url,
+            apiKey: data.api_key,
+            api_key: data.api_key,
+            isDefault: Boolean(data.is_default),
+            is_default: Boolean(data.is_default),
+            hasSecret: true,
+            created_at: data.created_at,
+            updated_at: data.updated_at,
+          };
+        }
+        if (error && !isSchemaColumnError(error) && !String(error.message || '').toLowerCase().includes('livekit_configs')) {
+          throw new Error(`Failed to update LiveKit config: ${error.message}`);
+        }
+        if (!error && !data) return null;
+      }
+    }
+
+    const local = store.livekitConfigs.get(id);
+    if (!local) return null;
+    if (patch.name !== undefined) local.name = patch.name;
+    if (patch.url !== undefined) local.url = patch.url;
+    if (patch.api_key !== undefined) local.api_key = patch.api_key;
+    if (patch.api_secret !== undefined) local.api_secret = patch.api_secret;
+    local.updated_at = patch.updated_at;
+    store.livekitConfigs.set(id, local);
+    persistStoreToDisk(store);
+
+    return {
+      id: local.id,
+      name: local.name,
+      url: local.url,
+      apiKey: local.api_key,
+      api_key: local.api_key,
+      isDefault: Boolean(local.is_default),
+      is_default: Boolean(local.is_default),
+      hasSecret: Boolean(local.api_secret),
+      created_at: local.created_at,
+      updated_at: local.updated_at,
+    };
+  },
+
+  async setDefaultLiveKitConfig(id: string): Promise<PublicLiveKitServerConfig | null> {
+    syncStoreFromDiskIfNeeded(store);
+    if (!store.livekitConfigs) store.livekitConfigs = new Map();
+    const now = new Date().toISOString();
+
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        const { data: target, error: targetErr } = await admin
+          .from('livekit_configs')
+          .select('id')
+          .eq('id', id)
+          .maybeSingle();
+
+        if (!targetErr) {
+          if (!target) return null;
+          // Unset previous default first to satisfy the partial unique index
+          await admin.from('livekit_configs').update({ is_default: false, updated_at: now }).eq('is_default', true);
+          const { data, error } = await admin
+            .from('livekit_configs')
+            .update({ is_default: true, updated_at: now })
+            .eq('id', id)
+            .select('id, name, url, api_key, is_default, created_at, updated_at')
+            .single();
+          if (error) throw new Error(`Failed to set default LiveKit config: ${error.message}`);
+          for (const existing of store.livekitConfigs.values()) {
+            existing.is_default = existing.id === id;
+          }
+          persistStoreToDisk(store);
+          return {
+            id: data.id,
+            name: data.name,
+            url: data.url,
+            apiKey: data.api_key,
+            api_key: data.api_key,
+            isDefault: Boolean(data.is_default),
+            is_default: Boolean(data.is_default),
+            hasSecret: true,
+            created_at: data.created_at,
+            updated_at: data.updated_at,
+          };
+        }
+      }
+    }
+
+    const local = store.livekitConfigs.get(id);
+    if (!local) return null;
+    for (const existing of store.livekitConfigs.values()) {
+      existing.is_default = existing.id === id;
+      existing.updated_at = now;
+    }
+    persistStoreToDisk(store);
+
+    return {
+      id: local.id,
+      name: local.name,
+      url: local.url,
+      apiKey: local.api_key,
+      api_key: local.api_key,
+      isDefault: true,
+      is_default: true,
+      hasSecret: Boolean(local.api_secret),
+      created_at: local.created_at,
+      updated_at: local.updated_at,
+    };
+  },
+
+  async deleteLiveKitConfig(id: string): Promise<{ deleted: boolean; error?: string; code?: string }> {
+    syncStoreFromDiskIfNeeded(store);
+    if (!store.livekitConfigs) store.livekitConfigs = new Map();
+
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        const { data: target, error: targetErr } = await admin
+          .from('livekit_configs')
+          .select('id, is_default')
+          .eq('id', id)
+          .maybeSingle();
+
+        if (!targetErr) {
+          if (!target) return { deleted: false, error: 'LiveKit configuration not found.', code: 'NOT_FOUND' };
+          if (target.is_default) {
+            return {
+              deleted: false,
+              error: 'Set another LiveKit server as default before deleting this one.',
+              code: 'IS_DEFAULT',
+            };
+          }
+          const { error: delErr } = await admin.from('livekit_configs').delete().eq('id', id);
+          if (delErr) throw new Error(`Failed to delete LiveKit config: ${delErr.message}`);
+          store.livekitConfigs.delete(id);
+          for (const org of store.organizations.values()) {
+            if (org.livekit_config_id === id) {
+              org.livekit_config_id = null;
+              org.livekitConfigId = null;
+            }
+          }
+          for (const evt of store.events.values()) {
+            if (evt.livekit_config_id === id) {
+              evt.livekit_config_id = null;
+              evt.livekitConfigId = null;
+            }
+          }
+          persistStoreToDisk(store);
+          return { deleted: true };
+        }
+      }
+    }
+
+    const local = store.livekitConfigs.get(id);
+    if (!local) return { deleted: false, error: 'LiveKit configuration not found.', code: 'NOT_FOUND' };
+    if (local.is_default) {
+      return {
+        deleted: false,
+        error: 'Set another LiveKit server as default before deleting this one.',
+        code: 'IS_DEFAULT',
+      };
+    }
+    store.livekitConfigs.delete(id);
+    for (const org of store.organizations.values()) {
+      if (org.livekit_config_id === id) {
+        org.livekit_config_id = null;
+        org.livekitConfigId = null;
+      }
+    }
+    for (const evt of store.events.values()) {
+      if (evt.livekit_config_id === id) {
+        evt.livekit_config_id = null;
+        evt.livekitConfigId = null;
+      }
+    }
+    persistStoreToDisk(store);
+    return { deleted: true };
+  },
+
+  /**
+   * Resolves which LiveKit server an event should use in strict precedence order:
+   * 1. Event's own livekit_config_id
+   * 2. Organization's livekit_config_id
+   * 3. Platform default row (is_default = true) in livekit_configs
+   * 4. Environment variables (LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET)
+   */
+  async resolveEffectiveLiveKitConfig(params: {
+    eventId?: string;
+    organizationId?: string;
+    eventLiveKitConfigId?: string | null;
+    orgLiveKitConfigId?: string | null;
+  }): Promise<LiveKitConfig & { configId?: string; configName?: string; source: 'event' | 'organization' | 'default' | 'env' }> {
+    syncStoreFromDiskIfNeeded(store);
+
+    let eventCfgId = params.eventLiveKitConfigId ?? null;
+    let orgCfgId = params.orgLiveKitConfigId ?? null;
+    let orgId = params.organizationId;
+
+    if (params.eventId && eventCfgId === null) {
+      const evt = await this.getEventById(params.eventId);
+      if (evt) {
+        eventCfgId = evt.livekit_config_id ?? null;
+        if (!orgId) orgId = evt.organization_id;
+        if (orgCfgId === null && evt.organization) {
+          orgCfgId = evt.organization.livekit_config_id ?? null;
+        }
+      }
+    }
+    if (orgId && orgCfgId === null) {
+      const org = await this.getOrganization(orgId);
+      if (org) {
+        orgCfgId = org.livekit_config_id ?? null;
+      }
+    }
+
+    const toResolved = (
+      row: LiveKitServerConfig,
+      source: 'event' | 'organization' | 'default'
+    ) => ({
+      ...normalizeLiveKitConfig({ url: row.url, apiKey: row.api_key, apiSecret: row.api_secret }),
+      configId: row.id,
+      configName: row.name,
+      source,
+    });
+
+    if (eventCfgId) {
+      const cfg = await this.getLiveKitConfigById(eventCfgId);
+      if (cfg) {
+        const resolved = toResolved(cfg, 'event');
+        if (resolved.isConfigured) return resolved;
+      }
+    }
+
+    if (orgCfgId) {
+      const cfg = await this.getLiveKitConfigById(orgCfgId);
+      if (cfg) {
+        const resolved = toResolved(cfg, 'organization');
+        if (resolved.isConfigured) return resolved;
+      }
+    }
+
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        try {
+          const { data, error } = await admin
+            .from('livekit_configs')
+            .select('id, name, url, api_key, api_secret, is_default, created_at, updated_at')
+            .eq('is_default', true)
+            .maybeSingle();
+          if (!error && data) {
+            const resolved = toResolved(data as LiveKitServerConfig, 'default');
+            if (resolved.isConfigured) return resolved;
+          }
+        } catch {}
+      }
+    } else if (store.livekitConfigs) {
+      const localDefault = Array.from(store.livekitConfigs.values()).find((c) => c.is_default);
+      if (localDefault) {
+        const resolved = toResolved(localDefault, 'default');
+        if (resolved.isConfigured) return resolved;
+      }
+    }
+
+    return {
+      ...getLiveKitConfig(),
+      source: 'env',
+    };
   },
 };

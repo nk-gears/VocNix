@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Repository, resolveEventTranslatorPassword, verifyEventTranslatorPassword } from '@/lib/db/repository';
-import { createTranslatorToken, getLiveKitConfig } from '@/lib/livekit/tokenService';
+import { createTranslatorToken } from '@/lib/livekit/tokenService';
 import { getSessionFromRequest } from '@/lib/auth/session';
+import { hasTranslatorEventUnlockFromRequest } from '@/lib/auth/translator-access';
 
 export async function POST(req: NextRequest) {
   try {
@@ -55,7 +56,11 @@ export async function POST(req: NextRequest) {
 
     if (!isAuthorizedOrgHost) {
       const expectedPassword = resolveEventTranslatorPassword(event);
-      if (!providedPassword || !verifyEventTranslatorPassword(expectedPassword, providedPassword)) {
+      const hasEventUnlockCookie = hasTranslatorEventUnlockFromRequest(req, event.id, expectedPassword);
+      if (
+        !hasEventUnlockCookie &&
+        (!providedPassword || !verifyEventTranslatorPassword(expectedPassword, providedPassword))
+      ) {
         return NextResponse.json(
           {
             success: false,
@@ -96,14 +101,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Validate LiveKit configuration
-    const livekitConfig = getLiveKitConfig();
+    // 4. Resolve effective LiveKit server config (event -> org -> platform default -> .env)
+    const livekitConfig = await Repository.resolveEffectiveLiveKitConfig({
+      eventId: event.id,
+      organizationId: event.organization_id,
+      eventLiveKitConfigId: event.livekit_config_id ?? null,
+      orgLiveKitConfigId: organization?.livekit_config_id ?? null,
+    });
     if (!livekitConfig.isConfigured) {
       return NextResponse.json(
         {
           success: false,
           error:
-            'Audio server is not configured on the backend. Please verify your environment settings.',
+            'Audio server is not configured on the backend. Please verify your LiveKit server settings.',
         },
         { status: 503 }
       );
@@ -119,6 +129,7 @@ export async function POST(req: NextRequest) {
       roomName: room.livekit_room_name,
       translatorIdentity: identity,
       translatorName: name,
+      configOverride: livekitConfig,
     });
 
     return NextResponse.json({

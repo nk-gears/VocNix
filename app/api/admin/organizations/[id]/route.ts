@@ -59,7 +59,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 
     // 5. Update Organization Details / Logo
     if (action === 'update' || action === 'update_logo') {
-      const { name, admin_name, admin_email, contact_number, slug, status, plan_id, logo_url, is_demo } = body;
+      const { name, admin_name, admin_email, contact_number, slug, status, plan_id, logo_url, is_demo, livekit_config_id, livekitConfigId } = body;
 
       if (name !== undefined && (!name || !name.trim())) {
         return NextResponse.json({ success: false, error: 'Organization name cannot be empty' }, { status: 400 });
@@ -97,6 +97,21 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       if (plan_id !== undefined) updates.plan_id = plan_id;
       if (logo_url !== undefined) updates.logo_url = logo_url.trim();
       if (is_demo !== undefined) updates.is_demo = Boolean(is_demo);
+      if (livekit_config_id !== undefined || livekitConfigId !== undefined) {
+        const rawCfgId = livekit_config_id !== undefined ? livekit_config_id : livekitConfigId;
+        const normalizedCfgId = typeof rawCfgId === 'string' && rawCfgId.trim() ? rawCfgId.trim() : null;
+        if (normalizedCfgId) {
+          const exists = await Repository.getLiveKitConfigById(normalizedCfgId);
+          if (!exists) {
+            return NextResponse.json(
+              { success: false, error: 'Selected LiveKit server configuration does not exist.' },
+              { status: 404 }
+            );
+          }
+        }
+        updates.livekit_config_id = normalizedCfgId;
+        updates.livekitConfigId = normalizedCfgId;
+      }
 
       const org = await Repository.updateOrganization(params.id, updates);
       if (!org) return NextResponse.json({ success: false, error: 'Organization not found' }, { status: 404 });

@@ -13,6 +13,10 @@ export function buildCommonAudiencePath(event: { id: string; title: string }): s
   return `/${slugifyEventName(event.title)}-${event.id}/listen`;
 }
 
+export function buildCommonTranslatorPath(event: { id: string; title: string }): string {
+  return `/${slugifyEventName(event.title)}-${event.id}/translate`;
+}
+
 const UUID_SUFFIX_REGEX = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 export function extractEventIdFromSlug(eventSlug: string): string | null {

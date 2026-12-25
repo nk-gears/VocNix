@@ -214,3 +214,5 @@ For detailed deployment instructions, refer to [`docs/DEPLOYMENT.md`](./docs/DEP
 ## License
 
 MIT License. Built for production-grade real-time human audio translation.
+
+agy --conversation=ceff99ed-102a-4947-9430-e0eff9efcccd

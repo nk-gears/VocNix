@@ -217,13 +217,24 @@ export default function AudienceListenPage() {
           setHasRemoteTrack(Boolean(track));
         },
         onAnnouncementReceived: (ann) => {
+          let added = false;
           setAnnouncements((prev) => {
-            if (prev.some((a) => a.id === ann.id)) return prev;
+            const annTime = new Date(ann.createdAt).getTime();
+            const isDup = prev.some(
+              (a) =>
+                a.id === ann.id ||
+                (a.message === ann.message &&
+                  Math.abs(new Date(a.createdAt).getTime() - annTime) < 10000)
+            );
+            if (isDup) return prev;
+            added = true;
             return [...prev, ann];
           });
-          setNewAnnouncementAlert(ann);
-          playAnnouncementChime();
-          setTimeout(() => setNewAnnouncementAlert(null), 7000);
+          if (added) {
+            setNewAnnouncementAlert(ann);
+            playAnnouncementChime();
+            setTimeout(() => setNewAnnouncementAlert(null), 7000);
+          }
         },
         onError: (err) => {
           setError(err.message);
@@ -233,29 +244,85 @@ export default function AudienceListenPage() {
     return audioServiceRef.current;
   };
 
-  // Load past announcements for the locked room
+  // Sync announcements for the locked room: initial load, foreground return, and adaptive fallback polling
+  // (15s while LiveKit DataChannel is connected, 5s when disconnected)
   useEffect(() => {
     if (!lockedLanguage?.roomId) return;
-    const loadPastAnnouncements = async () => {
+    const targetRoomId = lockedLanguage.roomId;
+    let isMounted = true;
+    let isInitialLoad = true;
+
+    const syncAnnouncements = async () => {
       try {
-        const res = await fetch(`/api/rooms/${lockedLanguage.roomId}/announcements`, { cache: 'no-store' });
+        const res = await fetch(`/api/rooms/${targetRoomId}/announcements`, { cache: 'no-store' });
+        if (!res.ok) return;
         const data = await res.json();
-        if (data.success && Array.isArray(data.announcements)) {
-          setAnnouncements(
-            data.announcements.map((a: any) => ({
-              id: a.id,
-              roomId: a.room_id || a.roomId,
-              senderName: a.sender_name || a.senderName || 'Translator',
-              languageCode: a.language_code || a.languageCode,
-              message: a.message,
-              createdAt: a.created_at || a.createdAt,
-            }))
+        if (!isMounted || !data.success || !Array.isArray(data.announcements)) return;
+
+        const incoming: AnnouncementData[] = data.announcements.map((a: any) => ({
+          id: a.id,
+          roomId: a.room_id || a.roomId,
+          senderName: a.sender_name || a.senderName || 'Translator',
+          languageCode: a.language_code || a.languageCode,
+          message: a.message,
+          createdAt: a.created_at || a.createdAt,
+        }));
+
+        let newlyMissed: AnnouncementData | null = null;
+        setAnnouncements((prev) => {
+          const prevIds = new Set(prev.map((p) => p.id));
+          const newItems = incoming.filter(
+            (inc) =>
+              !prevIds.has(inc.id) &&
+              !prev.some(
+                (p) =>
+                  p.message === inc.message &&
+                  Math.abs(new Date(p.createdAt).getTime() - new Date(inc.createdAt).getTime()) < 10000
+              )
           );
+
+          if (newItems.length > 0) {
+            if (!isInitialLoad) {
+              newlyMissed = newItems[newItems.length - 1];
+            }
+            return incoming;
+          }
+
+          if (prev.length !== incoming.length) {
+            return incoming;
+          }
+
+          return prev;
+        });
+
+        if (newlyMissed) {
+          setNewAnnouncementAlert(newlyMissed);
+          playAnnouncementChime();
+          setTimeout(() => setNewAnnouncementAlert(null), 7000);
         }
-      } catch {}
+
+        isInitialLoad = false;
+      } catch {
+        // network resilience
+      }
     };
-    loadPastAnnouncements();
-  }, [lockedLanguage?.roomId]);
+
+    syncAnnouncements();
+    const pollMs = audioConnected ? 15000 : 5000;
+    const intervalTimer = setInterval(syncAnnouncements, pollMs);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncAnnouncements();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      isMounted = false;
+      clearInterval(intervalTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [lockedLanguage?.roomId, audioConnected]);
 
   useEffect(() => {
     const service = getAudioService();

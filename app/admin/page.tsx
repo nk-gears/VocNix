@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
+import LiveKitConfigsPanel, { LiveKitConfigItem } from '@/components/admin/LiveKitConfigsPanel';
 import {
   ShieldAlert,
   DollarSign,
@@ -101,6 +102,8 @@ export default function SuperAdminPage() {
   const [editOrgLogoPreview, setEditOrgLogoPreview] = useState<string | null>(null);
   const [editOrgLogoFile, setEditOrgLogoFile] = useState<File | null>(null);
   const [editOrgIsDemo, setEditOrgIsDemo] = useState(false);
+  const [editOrgLiveKitConfigId, setEditOrgLiveKitConfigId] = useState('');
+  const [livekitConfigs, setLivekitConfigs] = useState<LiveKitConfigItem[]>([]);
   const [isUpdatingOrg, setIsUpdatingOrg] = useState(false);
   const [editOrgError, setEditOrgError] = useState<string | null>(null);
   const editOrgModalRef = useRef<HTMLDivElement>(null);
@@ -126,6 +129,7 @@ export default function SuperAdminPage() {
     setEditOrgLogoPreview(org.logo_url || null);
     setEditOrgLogoFile(null);
     setEditOrgIsDemo(Boolean(org.is_demo));
+    setEditOrgLiveKitConfigId(org.livekit_config_id || '');
     setEditOrgError(null);
   };
 
@@ -200,6 +204,7 @@ export default function SuperAdminPage() {
           plan_id: editOrgPlanId,
           logo_url: finalLogoUrl,
           is_demo: editOrgIsDemo,
+          livekit_config_id: editOrgLiveKitConfigId || null,
         }),
       });
 
@@ -1061,6 +1066,9 @@ export default function SuperAdminPage() {
         </div>
       </div>
 
+      {/* LiveKit Server Configuration Management (Multi-node / Failover) */}
+      <LiveKitConfigsPanel onConfigsChange={setLivekitConfigs} />
+
       {/* FEATURE 1: Super Admin – Create New Organization Modal */}
       {isAddOrgModalOpen && (
         <div
@@ -1607,6 +1615,26 @@ export default function SuperAdminPage() {
                       ))}
                     </select>
                   </div>
+                </div>
+
+                {/* 5b. LiveKit Server Assignment */}
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-slate-300 flex items-center justify-between">
+                    <span>LiveKit Audio Server</span>
+                    <span className="text-slate-500 font-normal">Optional org default</span>
+                  </label>
+                  <select
+                    value={editOrgLiveKitConfigId}
+                    onChange={(e) => setEditOrgLiveKitConfigId(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500 font-semibold"
+                  >
+                    <option value="">Use Platform Default (or .env fallback)</option>
+                    {livekitConfigs.map((cfg) => (
+                      <option key={cfg.id} value={cfg.id}>
+                        {cfg.name} ({cfg.url}){cfg.isDefault ? ' — Default' : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 {/* 6. Routing Slug */}

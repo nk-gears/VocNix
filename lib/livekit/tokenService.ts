@@ -30,10 +30,14 @@ function isPlaceholder(val: string): boolean {
   );
 }
 
-export function getLiveKitConfig(): LiveKitConfig {
-  let url = cleanEnv(process.env.LIVEKIT_URL || process.env.NEXT_PUBLIC_LIVEKIT_URL);
-  const apiKey = cleanEnv(process.env.LIVEKIT_API_KEY);
-  const apiSecret = cleanEnv(process.env.LIVEKIT_API_SECRET);
+export function normalizeLiveKitConfig(params: {
+  url?: string;
+  apiKey?: string;
+  apiSecret?: string;
+}): LiveKitConfig {
+  let url = cleanEnv(params.url);
+  const apiKey = cleanEnv(params.apiKey);
+  const apiSecret = cleanEnv(params.apiSecret);
 
   if (url && !url.startsWith('ws://') && !url.startsWith('wss://') && !url.includes('•')) {
     url = `wss://${url.replace(/^https?:\/\//, '')}`;
@@ -60,12 +64,21 @@ export function getLiveKitConfig(): LiveKitConfig {
   };
 }
 
+export function getLiveKitConfig(): LiveKitConfig {
+  return normalizeLiveKitConfig({
+    url: process.env.LIVEKIT_URL || process.env.NEXT_PUBLIC_LIVEKIT_URL,
+    apiKey: process.env.LIVEKIT_API_KEY,
+    apiSecret: process.env.LIVEKIT_API_SECRET,
+  });
+}
+
 export async function createTranslatorToken(params: {
   roomName: string;
   translatorIdentity: string;
   translatorName: string;
+  configOverride?: LiveKitConfig;
 }): Promise<string> {
-  const config = getLiveKitConfig();
+  const config = params.configOverride || getLiveKitConfig();
 
   if (config.apiSecret && config.apiSecret.includes('•')) {
     throw new Error(
@@ -75,7 +88,7 @@ export async function createTranslatorToken(params: {
 
   if (!config.isConfigured) {
     throw new Error(
-      'LiveKit audio server is not properly configured. Please enter real LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET from your LiveKit Cloud dashboard (not placeholders like your-project.livekit.cloud).'
+      'LiveKit audio server is not properly configured. Please configure a LiveKit server in Super Admin or enter real LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET env vars.'
     );
   }
 
@@ -99,8 +112,9 @@ export async function createTranslatorToken(params: {
 export async function createAudienceToken(params: {
   roomName: string;
   listenerIdentity: string;
+  configOverride?: LiveKitConfig;
 }): Promise<string> {
-  const config = getLiveKitConfig();
+  const config = params.configOverride || getLiveKitConfig();
 
   if (config.apiSecret && config.apiSecret.includes('•')) {
     throw new Error(
@@ -110,7 +124,7 @@ export async function createAudienceToken(params: {
 
   if (!config.isConfigured) {
     throw new Error(
-      'LiveKit audio server is not properly configured. Please enter real LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET from your LiveKit Cloud dashboard (not placeholders like your-project.livekit.cloud).'
+      'LiveKit audio server is not properly configured. Please configure a LiveKit server in Super Admin or enter real LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET env vars.'
     );
   }
 

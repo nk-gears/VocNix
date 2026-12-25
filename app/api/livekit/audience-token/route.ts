@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Repository } from '@/lib/db/repository';
-import { createAudienceToken, getLiveKitConfig } from '@/lib/livekit/tokenService';
+import { createAudienceToken } from '@/lib/livekit/tokenService';
 import { randomBytes } from 'crypto';
 
 export async function POST(req: NextRequest) {
@@ -73,14 +73,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Validate LiveKit config
-    const livekitConfig = getLiveKitConfig();
+    // 4. Resolve effective LiveKit server config (event -> org -> platform default -> .env)
+    const livekitConfig = await Repository.resolveEffectiveLiveKitConfig({
+      eventId: event.id,
+      organizationId: event.organization_id,
+      eventLiveKitConfigId: event.livekit_config_id ?? null,
+      orgLiveKitConfigId: event.organization?.livekit_config_id ?? null,
+    });
     if (!livekitConfig.isConfigured) {
       return NextResponse.json(
         {
           success: false,
           error:
-            'Audio server is not configured on the backend. Please verify your environment settings.',
+            'Audio server is not configured on the backend. Please verify your LiveKit server settings.',
         },
         { status: 503 }
       );
@@ -116,6 +121,7 @@ export async function POST(req: NextRequest) {
     const token = await createAudienceToken({
       roomName: room.livekit_room_name,
       listenerIdentity,
+      configOverride: livekitConfig,
     });
 
     // 6. Register audience join to maintain authoritative listener counts

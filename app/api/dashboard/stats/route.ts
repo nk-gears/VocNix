@@ -14,8 +14,10 @@ const NO_CACHE_HEADERS = {
 export async function GET(req: NextRequest) {
   try {
     const org = await resolveRequestOrganization(req);
-    const stats = await Repository.getDashboardStats(org.id);
-    const logs = await Repository.getActivityLogs(org.id, 10);
+    const [stats, logs] = await Promise.all([
+      Repository.getDashboardStats(org.id),
+      Repository.getActivityLogs(org.id, 10),
+    ]);
 
     return NextResponse.json(
       {

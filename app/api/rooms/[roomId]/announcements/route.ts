@@ -51,7 +51,7 @@ export async function POST(
     }
 
     const body = await req.json();
-    const { message, senderName, languageCode } = body;
+    const { id, message, senderName, languageCode } = body;
 
     if (!message || typeof message !== 'string' || !message.trim()) {
       return NextResponse.json(
@@ -60,10 +60,17 @@ export async function POST(
       );
     }
 
+    // Preserve safe client-generated announcement ID so DataChannel and DB records match
+    const safeId =
+      typeof id === 'string' && /^[a-zA-Z0-9_-]{4,100}$/.test(id.trim())
+        ? id.trim()
+        : undefined;
+
     // Limit message to 500 characters
     const trimmedMessage = message.trim().slice(0, 500);
 
     const announcement = await Repository.createRoomAnnouncement({
+      id: safeId,
       roomId,
       senderName: senderName || 'Translator',
       languageCode: languageCode || undefined,

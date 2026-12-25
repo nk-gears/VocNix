@@ -13,6 +13,7 @@ import {
   Check,
   Globe,
   AlertCircle,
+  Loader2,
   Headphones,
   Mic,
   Calendar,
@@ -41,7 +42,7 @@ import {
 
 } from 'lucide-react';
 import QRCodeModal from '@/components/QRCodeModal';
-import { buildCommonAudiencePath } from '@/lib/utils/event-links';
+import { buildCommonAudiencePath, buildCommonTranslatorPath } from '@/lib/utils/event-links';
 
 const INDIAN_LANGUAGES = [
   { code: 'as', name: 'Assamese' },
@@ -150,6 +151,10 @@ export default function DashboardPage() {
   });
   const [newLangCode, setNewLangCode] = useState('');
   const [newLangName, setNewLangName] = useState('');
+  const [isAddingLanguage, setIsAddingLanguage] = useState(false);
+  const [removingLanguageId, setRemovingLanguageId] = useState<string | null>(null);
+  const [editLanguageError, setEditLanguageError] = useState<string | null>(null);
+  const [editLanguageSuccess, setEditLanguageSuccess] = useState<string | null>(null);
 
   // Translators State
   const [translators, setTranslators] = useState<any[]>([]);
@@ -479,6 +484,10 @@ export default function DashboardPage() {
     setEditDesc(event.description || '');
     setEditStatus(event.status);
     setEditUseMono(event.use_mono !== false && event.useMono !== false);
+    setNewLangCode('');
+    setNewLangName('');
+    setEditLanguageError(null);
+    setEditLanguageSuccess(null);
     setEditTranslatorPassword(event.translator_password || event.translatorPassword || '');
   };
 
@@ -513,25 +522,82 @@ export default function DashboardPage() {
 
   // 3. ADD LANGUAGE TO EVENT
   const handleAddLanguageToEvent = async () => {
-    if (!editingEvent || !newLangCode || !newLangName) return;
+    if (!editingEvent) return;
+    const cleanName = newLangName.trim();
+    const cleanCode = newLangCode.toLowerCase().trim();
+    if (!cleanName || !cleanCode) {
+      setEditLanguageError('Please select a language or enter both language name and code (e.g. Malayalam / ml).');
+      return;
+    }
+
+    const exists = (editingEvent.languages || []).some(
+      (l: any) => l.language_code?.toLowerCase().trim() === cleanCode
+    );
+    if (exists) {
+      setEditLanguageError(`${cleanName} (${cleanCode.toUpperCase()}) is already added to this event.`);
+      return;
+    }
+
+    setIsAddingLanguage(true);
+    setEditLanguageError(null);
+    setEditLanguageSuccess(null);
     try {
       const res = await fetch(`/api/events/${editingEvent.id}/languages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: newLangCode, name: newLangName }),
+        cache: 'no-store',
+        body: JSON.stringify({ code: cleanCode, name: cleanName }),
       });
       const data = await res.json();
-      if (data.success) {
-        setNewLangCode('');
-        setNewLangName('');
-        // Refresh event data in modal
-        const evRes = await fetch(`/api/events/${editingEvent.id}`);
-        const evData = await evRes.json();
-        if (evData.success) setEditingEvent(evData.event);
-        fetchDashboardData();
+      if (!res.ok || !data.success) {
+        setEditLanguageError(data.error || 'Failed to add language. Please try again.');
+        return;
       }
+
+      const addedLang = data.language || {
+        id: data.room?.event_language_id || `tmp_${Date.now()}`,
+        event_id: editingEvent.id,
+        language_code: cleanCode,
+        language_name: cleanName,
+      };
+      const addedRoom = data.room;
+
+      // Update modal & dashboard list instantly without waiting for extra GET round trips
+      setEditingEvent((prev: any) => {
+        if (!prev || prev.id !== editingEvent.id) return prev;
+        const alreadyInList = (prev.languages || []).some((l: any) => l.id === addedLang.id);
+        return {
+          ...prev,
+          languages: alreadyInList ? prev.languages : [...(prev.languages || []), addedLang],
+          rooms: addedRoom
+            ? [...(prev.rooms || []).filter((r: any) => r.id !== addedRoom.id), addedRoom]
+            : (prev.rooms || []),
+        };
+      });
+
+      setEvents((prev) =>
+        prev.map((ev) => {
+          if (ev.id !== editingEvent.id) return ev;
+          const alreadyInList = (ev.languages || []).some((l: any) => l.id === addedLang.id);
+          return {
+            ...ev,
+            languages: alreadyInList ? ev.languages : [...(ev.languages || []), addedLang],
+            rooms: addedRoom
+              ? [...(ev.rooms || []).filter((r: any) => r.id !== addedRoom.id), addedRoom]
+              : (ev.rooms || []),
+          };
+        })
+      );
+
+      setNewLangCode('');
+      setNewLangName('');
+      setEditLanguageSuccess(`Added ${cleanName} (${cleanCode.toUpperCase()})`);
+      setTimeout(() => setEditLanguageSuccess(null), 3000);
+      fetchDashboardData();
     } catch (err: any) {
-      alert(err.message);
+      setEditLanguageError(err.message || 'Network error while adding language.');
+    } finally {
+      setIsAddingLanguage(false);
     }
   };
 
@@ -539,19 +605,43 @@ export default function DashboardPage() {
   const handleRemoveLanguageFromEvent = async (languageId: string) => {
     if (!editingEvent) return;
     if (!confirm('Remove this translation channel?')) return;
+    setRemovingLanguageId(languageId);
+    setEditLanguageError(null);
+    setEditLanguageSuccess(null);
     try {
-      const res = await fetch(`/api/events/${editingEvent.id}/languages?languageId=${languageId}`, {
+      const res = await fetch(`/api/events/${editingEvent.id}/languages?languageId=${encodeURIComponent(languageId)}`, {
         method: 'DELETE',
+        cache: 'no-store',
       });
       const data = await res.json();
-      if (data.success) {
-        const evRes = await fetch(`/api/events/${editingEvent.id}`);
-        const evData = await evRes.json();
-        if (evData.success) setEditingEvent(evData.event);
-        fetchDashboardData();
+      if (!res.ok || !data.success) {
+        setEditLanguageError(data.error || 'Failed to remove language channel.');
+        return;
       }
+
+      setEditingEvent((prev: any) => {
+        if (!prev || prev.id !== editingEvent.id) return prev;
+        return {
+          ...prev,
+          languages: (prev.languages || []).filter((l: any) => l.id !== languageId),
+          rooms: (prev.rooms || []).filter((r: any) => r.event_language_id !== languageId),
+        };
+      });
+      setEvents((prev) =>
+        prev.map((ev) => {
+          if (ev.id !== editingEvent.id) return ev;
+          return {
+            ...ev,
+            languages: (ev.languages || []).filter((l: any) => l.id !== languageId),
+            rooms: (ev.rooms || []).filter((r: any) => r.event_language_id !== languageId),
+          };
+        })
+      );
+      fetchDashboardData();
     } catch (err: any) {
-      alert(err.message);
+      setEditLanguageError(err.message || 'Network error while removing language.');
+    } finally {
+      setRemovingLanguageId(null);
     }
   };
 
@@ -1262,6 +1352,11 @@ export default function DashboardPage() {
                             typeof window !== 'undefined'
                               ? `${window.location.origin}${commonPath}`
                               : commonPath;
+                          const commonTranslatorPath = buildCommonTranslatorPath(event);
+                          const commonTranslatorUrl =
+                            typeof window !== 'undefined'
+                              ? `${window.location.origin}${commonTranslatorPath}`
+                              : commonTranslatorPath;
                           return (
                             <>
                               <button
@@ -1305,6 +1400,52 @@ export default function DashboardPage() {
                                 rel="noopener noreferrer"
                                 title="Preview Common Audience Language Selector"
                                 className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-700 transition"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+
+                              {/* Common Translator Portal Link (password-protected) */}
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(commonTranslatorUrl, `common-trn-${event.id}`)}
+                                title={`Copy common translator portal link (password protected): ${commonTranslatorUrl}`}
+                                className="px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-semibold rounded-lg border border-amber-500/30 flex items-center space-x-1.5 transition active:scale-95"
+                              >
+                                {copiedToken === `common-trn-${event.id}` ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Copied Translator Link!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Translator Portal Link</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCommonQrModal({
+                                    isOpen: true,
+                                    url: commonTranslatorUrl,
+                                    title: `${event.title} — Translator Portal`,
+                                  })
+                                }
+                                title="Show QR Code for Common Translator Portal Link"
+                                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-400 text-xs font-semibold rounded-lg border border-slate-700 flex items-center space-x-1 transition"
+                              >
+                                <QrCode className="w-3.5 h-3.5" />
+                                <span>QR</span>
+                              </button>
+
+                              <a
+                                href={commonTranslatorUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Open Password-Protected Translator Portal"
+                                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg border border-slate-700 transition"
                               >
                                 <ExternalLink className="w-3.5 h-3.5" />
                               </a>
@@ -2268,10 +2409,16 @@ export default function DashboardPage() {
                       </div>
                       <button
                         type="button"
+                        disabled={removingLanguageId === lang.id}
                         onClick={() => handleRemoveLanguageFromEvent(lang.id)}
-                        className="text-red-400 hover:text-red-300 p-1"
+                        className="text-red-400 hover:text-red-300 p-1 disabled:opacity-50"
+                        title="Remove language channel"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        {removingLanguageId === lang.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
                       </button>
                     </div>
                   ))}
@@ -2310,28 +2457,55 @@ export default function DashboardPage() {
                     </optgroup>
                   </select>
 
+                  {editLanguageError && (
+                    <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center space-x-2 text-red-300 text-xs">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{editLanguageError}</span>
+                    </div>
+                  )}
+                  {editLanguageSuccess && (
+                    <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center space-x-2 text-emerald-300 text-xs">
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>{editLanguageSuccess}</span>
+                    </div>
+                  )}
+
                   {/* Add New Language Input */}
                   <div className="flex gap-2">
                     <input
                       type="text"
                       placeholder="Lang (e.g. Malayalam)"
                       value={newLangName}
-                      onChange={(e) => setNewLangName(e.target.value)}
+                      onChange={(e) => {
+                        setNewLangName(e.target.value);
+                        if (editLanguageError) setEditLanguageError(null);
+                      }}
                       className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                     <input
                       type="text"
                       placeholder="Code (e.g. ml)"
                       value={newLangCode}
-                      onChange={(e) => setNewLangCode(e.target.value)}
+                      onChange={(e) => {
+                        setNewLangCode(e.target.value);
+                        if (editLanguageError) setEditLanguageError(null);
+                      }}
                       className="w-24 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
                     />
                     <button
                       type="button"
+                      disabled={isAddingLanguage || !newLangName.trim() || !newLangCode.trim()}
                       onClick={handleAddLanguageToEvent}
-                      className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold rounded-xl"
+                      className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center space-x-1 whitespace-nowrap"
                     >
-                      + Add
+                      {isAddingLanguage ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Adding...</span>
+                        </>
+                      ) : (
+                        <span>+ Add</span>
+                      )}
                     </button>
                   </div>
                 </div>

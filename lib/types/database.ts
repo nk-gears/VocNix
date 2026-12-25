@@ -69,6 +69,8 @@ export interface Organization {
   isDemo?: boolean;
   use_mono?: boolean;
   useMono?: boolean;
+  livekit_config_id?: string | null;
+  livekitConfigId?: string | null;
   last_usage_reset_at?: string;
   created_at: string;
   updated_at: string;
@@ -109,6 +111,8 @@ export interface Event {
   useMono?: boolean;
   translator_password?: string;
   translatorPassword?: string;
+  livekit_config_id?: string | null;
+  livekitConfigId?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -211,5 +215,29 @@ export interface RoomAnnouncement {
   language_code?: string;
   message: string;
   created_at: string;
+}
+
+export interface LiveKitServerConfig {
+  id: string;
+  name: string;
+  url: string;
+  api_key: string;
+  api_secret: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublicLiveKitServerConfig {
+  id: string;
+  name: string;
+  url: string;
+  apiKey: string;
+  api_key: string;
+  isDefault: boolean;
+  is_default: boolean;
+  hasSecret: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
