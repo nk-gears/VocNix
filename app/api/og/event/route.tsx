@@ -4,6 +4,8 @@ import { Repository } from '@/lib/db/repository';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+export const fetchCache = 'force-no-store';
 
 const MAX_LOGO_BYTES = 2 * 1024 * 1024; // 2 MB cap
 const LOGO_FETCH_TIMEOUT_MS = 2500;
@@ -427,7 +429,7 @@ export async function GET(req: NextRequest) {
     status: 200,
     headers: {
       'Content-Type': 'image/png',
-      'Cache-Control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=600',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
     },
   });
 }

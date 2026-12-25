@@ -127,9 +127,16 @@ export function buildEventPreviewMetadata(params: {
   const fullTitle = `${titleCore} — ${orgName}`;
   const description = buildEventPreviewDescription(event, selectedLanguage);
 
-  const versionStamp = encodeURIComponent(
-    String(event.updated_at || event.created_at || '1')
-  );
+  const langStamp = (event.languages || [])
+    .map((l) => (l.language_code || '').toLowerCase())
+    .sort()
+    .join('-');
+  const rawStamp = [
+    event.updated_at || event.created_at || '1',
+    event.organization?.updated_at || '',
+    langStamp,
+  ].join('|');
+  const versionStamp = encodeURIComponent(rawStamp);
   const langQuery = selectedLanguage?.languageCode
     ? `&lang=${encodeURIComponent(selectedLanguage.languageCode)}`
     : '';

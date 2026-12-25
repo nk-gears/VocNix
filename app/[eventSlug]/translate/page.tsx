@@ -4,6 +4,7 @@ import { Repository, resolveEventTranslatorPassword } from '@/lib/db/repository'
 import { extractEventIdFromSlug } from '@/lib/utils/event-links';
 import { getServerSession } from '@/lib/auth/session';
 import { hasTranslatorEventUnlockFromServerCookies } from '@/lib/auth/translator-access';
+import { buildEventPreviewMetadata } from '@/lib/utils/audience-metadata';
 import TranslatorEventPortalClient, {
   TranslatorChannelOption,
 } from './TranslatorEventPortalClient';
@@ -32,10 +33,28 @@ export async function generateMetadata({
       description: 'Password-protected translator entry portal for live audio translation.',
     };
   }
+  const baseMeta = buildEventPreviewMetadata({
+    event,
+    canonicalPath: `/${encodeURIComponent(params.eventSlug)}/translate`,
+    ogImageQuery: `id=${encodeURIComponent(event.id)}`,
+  });
   const orgName = event.organization?.name?.trim() || 'VocNix';
+  const title = `Translator Portal — ${event.title} | ${orgName}`;
+  const description = `Password-protected translator portal for ${event.title}. ${baseMeta.description || ''}`.trim();
   return {
-    title: `Translator Portal — ${event.title} | ${orgName}`,
-    description: `Enter the event translator password to select your language channel for ${event.title}.`,
+    ...baseMeta,
+    title,
+    description,
+    openGraph: {
+      ...baseMeta.openGraph,
+      title,
+      description,
+    },
+    twitter: {
+      ...baseMeta.twitter,
+      title,
+      description,
+    },
   };
 }
 

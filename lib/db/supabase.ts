@@ -96,6 +96,10 @@ export const hasSupabaseAdminConfigured = (): boolean => {
 let clientInstance: SupabaseClient | null = null;
 let adminInstance: SupabaseClient | null = null;
 
+// Prevent Next.js 14 Data Cache from silently caching Supabase REST GET responses
+const noStoreFetch: typeof fetch = (input, init) =>
+  fetch(input, { ...init, cache: 'no-store' });
+
 export const getSupabaseClient = (): SupabaseClient | null => {
   if (!isSupabaseConfigured()) {
     return null;
@@ -107,6 +111,9 @@ export const getSupabaseClient = (): SupabaseClient | null => {
       auth: {
         autoRefreshToken: false,
         persistSession: false,
+      },
+      global: {
+        fetch: noStoreFetch,
       },
     });
   }
@@ -129,6 +136,9 @@ export const getSupabaseAdmin = (): SupabaseClient | null => {
       auth: {
         autoRefreshToken: false,
         persistSession: false,
+      },
+      global: {
+        fetch: noStoreFetch,
       },
     });
   }
