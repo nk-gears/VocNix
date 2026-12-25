@@ -49,8 +49,17 @@ export class AudioService {
   private animationFrameId: number | null = null;
   private callbacks: AudioServiceCallbacks = {};
   private remoteAudioElement: HTMLAudioElement | null = null;
+  private remoteAudioTrack: RemoteTrack | null = null;
   private isMicMuted: boolean = false;
   private isMonoChannel: boolean = true;
+
+  // Audience Output Volume Boost Pipeline (Web Audio GainNode + soft limiter up to 300%)
+  private outputAudioContext: AudioContext | null = null;
+  private outputSourceNode: MediaStreamAudioSourceNode | null = null;
+  private outputGainNode: GainNode | null = null;
+  private outputCompressorNode: DynamicsCompressorNode | null = null;
+  private currentOutputGain: number = 1.0;
+  private isOutputMuted: boolean = false;
 
   // USB Audio Interface Fallback Pipeline (Web Audio ChannelSplitter -> L/R routing)
   private rawInputStream: MediaStream | null = null;
@@ -454,15 +463,23 @@ export class AudioService {
       // Listen for incoming translator audio track
       this.room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, publication: TrackPublication, participant: RemoteParticipant) => {
         if (track.kind === Track.Kind.Audio) {
+          this.remoteAudioTrack = track;
           if (this.remoteAudioElement) {
             track.attach(this.remoteAudioElement);
           }
+          // Re-apply current output gain / boost pipeline to the newly subscribed track
+          this.teardownOutputBoostNodes();
+          this.applyOutputVolume();
           this.callbacks.onRemoteTrackChange?.(track);
         }
       });
 
       this.room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
         if (track.kind === Track.Kind.Audio) {
+          if (this.remoteAudioTrack === track) {
+            this.remoteAudioTrack = null;
+          }
+          this.teardownOutputBoostNodes();
           if (this.remoteAudioElement) {
             track.detach(this.remoteAudioElement);
           }
@@ -479,6 +496,125 @@ export class AudioService {
       this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
       this.cleanup();
       throw err;
+    }
+  }
+
+  // ==========================================================
+  // AUDIENCE OUTPUT VOLUME & BOOST PIPELINE (0.0 – 3.0 / 300%)
+  // ==========================================================
+  public setOutputVolume(gain: number, muted: boolean = false): void {
+    const clamped = Math.max(0, Math.min(3, Number.isFinite(gain) ? gain : 1));
+    this.currentOutputGain = clamped;
+    this.isOutputMuted = muted;
+    this.applyOutputVolume();
+  }
+
+  public async resumeOutputAudio(): Promise<void> {
+    if (this.currentOutputGain > 1 && !this.isOutputMuted) {
+      await this.ensureOutputBoostGraph();
+      if (this.outputAudioContext && this.outputAudioContext.state === 'suspended') {
+        try {
+          await this.outputAudioContext.resume();
+        } catch {}
+      }
+      this.syncOutputRouting();
+    }
+  }
+
+  private ensureOutputBoostGraph(): void {
+    if (!this.remoteAudioTrack?.mediaStreamTrack || typeof window === 'undefined') return;
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      if (!this.outputAudioContext || this.outputAudioContext.state === 'closed') {
+        this.outputAudioContext = new AudioCtx({ latencyHint: 'playback' });
+        this.outputAudioContext.onstatechange = () => {
+          this.syncOutputRouting();
+        };
+      }
+
+      if (!this.outputSourceNode) {
+        const stream = new MediaStream([this.remoteAudioTrack.mediaStreamTrack]);
+        this.outputSourceNode = this.outputAudioContext.createMediaStreamSource(stream);
+
+        this.outputGainNode = this.outputAudioContext.createGain();
+        this.outputGainNode.gain.value = this.isOutputMuted ? 0 : this.currentOutputGain;
+
+        // Soft limiter prevents harsh digital clipping when boosting quiet speech up to 300%
+        this.outputCompressorNode = this.outputAudioContext.createDynamicsCompressor();
+        this.outputCompressorNode.threshold.value = -10;
+        this.outputCompressorNode.knee.value = 12;
+        this.outputCompressorNode.ratio.value = 6;
+        this.outputCompressorNode.attack.value = 0.005;
+        this.outputCompressorNode.release.value = 0.15;
+
+        this.outputSourceNode.connect(this.outputGainNode);
+        this.outputGainNode.connect(this.outputCompressorNode);
+        this.outputCompressorNode.connect(this.outputAudioContext.destination);
+      }
+
+      if (this.outputAudioContext.state === 'suspended') {
+        this.outputAudioContext.resume().then(() => this.syncOutputRouting()).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[AudioService] Failed to initialize volume boost graph:', err);
+      this.teardownOutputBoostNodes();
+    }
+  }
+
+  private syncOutputRouting(): void {
+    const el = this.remoteAudioElement;
+    const effectiveGain = this.isOutputMuted ? 0 : this.currentOutputGain;
+    const boostRunning =
+      effectiveGain > 1 &&
+      Boolean(this.outputGainNode) &&
+      this.outputAudioContext?.state === 'running';
+
+    if (boostRunning && this.outputGainNode && this.outputAudioContext) {
+      this.outputGainNode.gain.setTargetAtTime(effectiveGain, this.outputAudioContext.currentTime, 0.03);
+      // Mute raw <audio> ONLY while Web Audio boost graph is actively running (no double audio)
+      if (el) {
+        el.muted = true;
+        el.volume = 1;
+      }
+    } else {
+      if (this.outputGainNode && this.outputAudioContext && this.outputAudioContext.state !== 'closed') {
+        this.outputGainNode.gain.setTargetAtTime(0, this.outputAudioContext.currentTime, 0.02);
+      }
+      if (el) {
+        el.muted = this.isOutputMuted || effectiveGain === 0;
+        el.volume = Math.max(0, Math.min(1, effectiveGain));
+      }
+    }
+  }
+
+  private applyOutputVolume(): void {
+    const effectiveGain = this.isOutputMuted ? 0 : this.currentOutputGain;
+    if (effectiveGain > 1) {
+      this.ensureOutputBoostGraph();
+    }
+    this.syncOutputRouting();
+  }
+
+  private teardownOutputBoostNodes(): void {
+    if (this.outputSourceNode) {
+      try {
+        this.outputSourceNode.disconnect();
+      } catch {}
+      this.outputSourceNode = null;
+    }
+    if (this.outputGainNode) {
+      try {
+        this.outputGainNode.disconnect();
+      } catch {}
+      this.outputGainNode = null;
+    }
+    if (this.outputCompressorNode) {
+      try {
+        this.outputCompressorNode.disconnect();
+      } catch {}
+      this.outputCompressorNode = null;
     }
   }
 
@@ -719,6 +855,15 @@ export class AudioService {
         this.localAudioTrack.stop();
       } catch {}
       this.localAudioTrack = null;
+    }
+
+    this.teardownOutputBoostNodes();
+    this.remoteAudioTrack = null;
+    if (this.outputAudioContext && this.outputAudioContext.state !== 'closed') {
+      try {
+        this.outputAudioContext.close();
+      } catch {}
+      this.outputAudioContext = null;
     }
 
     if (this.room) {
