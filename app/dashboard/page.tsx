@@ -2393,9 +2393,46 @@ export default function DashboardPage() {
 
               {/* Dynamic Languages in this Event */}
               <div className="space-y-3 pt-2 border-t border-slate-800">
-                <label className="text-xs font-semibold text-slate-300">
-                  Translation Channels ({editingEvent.languages?.length || 0})
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-300">
+                    Translation Channels ({editingEvent.languages?.length || 0})
+                  </label>
+                  {(() => {
+                    const trnPath = buildCommonTranslatorPath(editingEvent);
+                    const trnUrl = typeof window !== 'undefined' ? `${window.location.origin}${trnPath}` : trnPath;
+                    return (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(trnUrl, `modal-trn-${editingEvent.id}`)}
+                          title={`Copy common translator portal link (password protected): ${trnUrl}`}
+                          className="px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[11px] font-semibold rounded-lg border border-amber-500/30 flex items-center space-x-1 transition"
+                        >
+                          {copiedToken === `modal-trn-${editingEvent.id}` ? (
+                            <>
+                              <Check className="w-3 h-3 text-amber-400" />
+                              <span>Copied Translator Link!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3 text-amber-400" />
+                              <span>Copy Translator Portal Link</span>
+                            </>
+                          )}
+                        </button>
+                        <a
+                          href={trnUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open Common Translator Portal"
+                          className="p-1 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg border border-slate-700 transition"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    );
+                  })()}
+                </div>
                 <div className="space-y-2">
                   {editingEvent.languages?.map((lang: any) => (
                     <div

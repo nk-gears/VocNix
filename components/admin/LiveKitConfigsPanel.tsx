@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Server, Plus, Star, Pencil, Trash2, CheckCircle2, AlertCircle, X, Loader2, Shield } from 'lucide-react';
+import { Server, Plus, Star, Pencil, Trash2, CheckCircle2, AlertCircle, X, Loader2, Shield, Copy, Check, ExternalLink } from 'lucide-react';
+import { buildCommonAudiencePath, buildCommonTranslatorPath } from '@/lib/utils/event-links';
 
 export interface LiveKitConfigItem {
   id: string;
@@ -45,6 +46,18 @@ export default function LiveKitConfigsPanel({ onConfigsChange }: LiveKitConfigsP
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [updatingEventId, setUpdatingEventId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const copyLink = async (path: string, key: string) => {
+    const fullUrl = typeof window !== 'undefined' ? `${window.location.origin}${path}` : path;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+    } catch {
+      window.prompt('Copy link:', fullUrl);
+    }
+  };
 
   const loadConfigs = async () => {
     try {
@@ -366,22 +379,23 @@ export default function LiveKitConfigsPanel({ onConfigsChange }: LiveKitConfigsP
         </div>
       )}
 
-      {/* Per-event failover override table */}
-      {configs.length > 0 && events.length > 0 && (
+      {/* Per-event share links & LiveKit failover override table */}
+      {events.length > 0 && (
         <div className="pt-4 border-t border-slate-800 space-y-3">
           <div>
-            <h3 className="text-sm font-bold text-white">Event-Level LiveKit Overrides</h3>
+            <h3 className="text-sm font-bold text-white">Event Share Links &amp; LiveKit Overrides</h3>
             <p className="text-[11px] text-slate-400">
-              Override a specific event&apos;s LiveKit server (for example, to fail over if another node is down).
+              Copy the common audience or password-protected translator portal link for any event, or override its LiveKit server.
             </p>
           </div>
-          <div className="overflow-x-auto max-h-64 overflow-y-auto">
+          <div className="overflow-x-auto max-h-72 overflow-y-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400 uppercase tracking-wider text-[10px]">
                   <th className="py-2 pr-4">Event</th>
                   <th className="py-2 pr-4">Organization</th>
-                  <th className="py-2">LiveKit Server</th>
+                  <th className="py-2 pr-4">Common Links</th>
+                  {configs.length > 0 && <th className="py-2">LiveKit Server</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
@@ -389,25 +403,69 @@ export default function LiveKitConfigsPanel({ onConfigsChange }: LiveKitConfigsP
                   const inheritedLabel = configNameById(ev.organizationLiveKitConfigId)
                     ? `Inherit Org (${configNameById(ev.organizationLiveKitConfigId)})`
                     : 'Inherit Org / Platform Default';
+                  const audPath = buildCommonAudiencePath({ id: ev.id, title: ev.title });
+                  const trnPath = buildCommonTranslatorPath({ id: ev.id, title: ev.title });
                   return (
                     <tr key={ev.id}>
-                      <td className="py-2 pr-4 font-semibold text-slate-200">{ev.title}</td>
-                      <td className="py-2 pr-4 text-slate-400">{ev.organizationName}</td>
-                      <td className="py-2">
-                        <select
-                          value={ev.livekit_config_id || ''}
-                          disabled={updatingEventId === ev.id}
-                          onChange={(e) => handleEventRoutingChange(ev.id, e.target.value)}
-                          className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 focus:outline-none focus:border-amber-500"
-                        >
-                          <option value="">{inheritedLabel}</option>
-                          {configs.map((cfg) => (
-                            <option key={cfg.id} value={cfg.id}>
-                              {cfg.name} ({cfg.url})
-                            </option>
-                          ))}
-                        </select>
+                      <td className="py-2.5 pr-4 font-semibold text-slate-200 whitespace-nowrap">{ev.title}</td>
+                      <td className="py-2.5 pr-4 text-slate-400 whitespace-nowrap">{ev.organizationName}</td>
+                      <td className="py-2.5 pr-4 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => copyLink(trnPath, `trn-${ev.id}`)}
+                            title={`Copy Translator Portal Link: ${trnPath}`}
+                            className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] font-semibold inline-flex items-center space-x-1 transition"
+                          >
+                            {copiedKey === `trn-${ev.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedKey === `trn-${ev.id}` ? 'Copied!' : 'Translator Link'}</span>
+                          </button>
+                          <a
+                            href={trnPath}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open Translator Portal"
+                            className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => copyLink(audPath, `aud-${ev.id}`)}
+                            title={`Copy Common Audience Link: ${audPath}`}
+                            className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold inline-flex items-center space-x-1 transition"
+                          >
+                            {copiedKey === `aud-${ev.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedKey === `aud-${ev.id}` ? 'Copied!' : 'Audience Link'}</span>
+                          </button>
+                          <a
+                            href={audPath}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open Audience Language Selector"
+                            className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
                       </td>
+                      {configs.length > 0 && (
+                        <td className="py-2.5">
+                          <select
+                            value={ev.livekit_config_id || ''}
+                            disabled={updatingEventId === ev.id}
+                            onChange={(e) => handleEventRoutingChange(ev.id, e.target.value)}
+                            className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 focus:outline-none focus:border-amber-500"
+                          >
+                            <option value="">{inheritedLabel}</option>
+                            {configs.map((cfg) => (
+                              <option key={cfg.id} value={cfg.id}>
+                                {cfg.name} ({cfg.url})
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

@@ -20,6 +20,7 @@ export async function GET(
       return NextResponse.json({ success: false, error: 'Room ID required' }, { status: 400 });
     }
 
+    await Repository.expireStaleTranslatorSessions([roomId]);
     const count = await Repository.getActiveListenerCount(roomId);
     const room = await Repository.getRoomById(roomId);
     if (room) {

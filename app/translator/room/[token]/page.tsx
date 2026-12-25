@@ -318,18 +318,20 @@ export default function TranslatorRoomPage() {
     };
   }, [roomData?.id]);
 
-  // Periodic session heartbeat while live to keep backend synchronized
+  // Periodic session heartbeat while live and actively connected to LiveKit audio stream
   useEffect(() => {
-    if (!sessionId || broadcastState !== 'live') return;
-    const interval = setInterval(() => {
+    if (!sessionId || broadcastState !== 'live' || connectionStatus !== 'connected') return;
+    const sendHeartbeat = () => {
       fetch(`/api/sessions/${sessionId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'resume' }),
       }).catch(() => {});
-    }, 15000);
+    };
+    sendHeartbeat();
+    const interval = setInterval(sendHeartbeat, 15000);
     return () => clearInterval(interval);
-  }, [sessionId, broadcastState]);
+  }, [sessionId, broadcastState, connectionStatus]);
 
   // Handle browser tab close / pagehide cleanup
   useEffect(() => {

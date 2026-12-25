@@ -1411,20 +1411,33 @@ export const Repository = {
           translator_id: translatorId,
           status: 'live',
           started_at: now,
+          last_heartbeat_at: now,
           duration_seconds: 0,
           created_at: now,
         };
         store.translatorSessions.set(session.id, session);
 
-        await admin.from('translator_sessions').insert({
+        const { error: insertErr } = await admin.from('translator_sessions').insert({
           id: session.id,
           translation_room_id: session.translation_room_id,
           translator_id: session.translator_id || null,
           status: session.status,
           started_at: session.started_at,
+          last_heartbeat_at: session.last_heartbeat_at,
           duration_seconds: session.duration_seconds,
           created_at: session.created_at,
         });
+        if (insertErr && isSchemaColumnError(insertErr)) {
+          await admin.from('translator_sessions').insert({
+            id: session.id,
+            translation_room_id: session.translation_room_id,
+            translator_id: session.translator_id || null,
+            status: session.status,
+            started_at: session.started_at,
+            duration_seconds: session.duration_seconds,
+            created_at: session.created_at,
+          });
+        }
 
         await admin.from('translation_rooms').update({ status: 'live', updated_at: now }).eq('id', roomId);
         await admin.from('events').update({ status: 'live', updated_at: now }).eq('id', room.event_id).eq('status', 'scheduled');
@@ -1442,6 +1455,7 @@ export const Repository = {
       translator_id: translatorId,
       status: 'live',
       started_at: now,
+      last_heartbeat_at: now,
       duration_seconds: 0,
       created_at: now,
     };
@@ -1527,12 +1541,22 @@ export const Repository = {
     const now = new Date().toISOString();
     session.status = 'live';
     session.paused_at = undefined;
+    session.last_heartbeat_at = now;
     store.translatorSessions.set(sessionId, session);
 
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
-        await admin.from('translator_sessions').update({ status: 'live', paused_at: null }).eq('id', sessionId);
+        const { error: hbErr } = await admin
+          .from('translator_sessions')
+          .update({ status: 'live', paused_at: null, last_heartbeat_at: now })
+          .eq('id', sessionId);
+        if (hbErr && isSchemaColumnError(hbErr)) {
+          await admin
+            .from('translator_sessions')
+            .update({ status: 'live', paused_at: null })
+            .eq('id', sessionId);
+        }
         await admin.from('translation_rooms').update({ status: 'live', updated_at: now }).eq('id', session.translation_room_id);
       }
     }
@@ -1547,7 +1571,10 @@ export const Repository = {
     return session;
   },
 
-  async stopTranslatorSession(sessionId: string): Promise<{ session: TranslatorSession; usageMinutes: number } | null> {
+  async stopTranslatorSession(
+    sessionId: string,
+    options?: { endedAt?: string; reason?: string }
+  ): Promise<{ session: TranslatorSession; usageMinutes: number } | null> {
     let session = store.translatorSessions.get(sessionId);
     if (!session && isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
@@ -1558,13 +1585,15 @@ export const Repository = {
     }
     if (!session) return null;
 
-    const now = new Date();
+    const now = options?.endedAt ? new Date(options.endedAt) : new Date();
     const started = new Date(session.started_at);
-    const durationSeconds = Math.max(0, Math.floor((now.getTime() - started.getTime()) / 1000));
+    const effectiveEndMs = Math.max(started.getTime(), now.getTime());
+    const effectiveEndIso = new Date(effectiveEndMs).toISOString();
+    const durationSeconds = Math.max(0, Math.floor((effectiveEndMs - started.getTime()) / 1000));
     const durationMinutes = Number((durationSeconds / 60).toFixed(2));
 
     session.status = 'stopped';
-    session.ended_at = now.toISOString();
+    session.ended_at = effectiveEndIso;
     session.duration_seconds = durationSeconds;
     store.translatorSessions.set(sessionId, session);
 
@@ -1651,14 +1680,135 @@ export const Repository = {
           }
         }
 
-        await this.logActivity(event.organization_id, 'SESSION_STOPPED', `Session stopped. Duration: ${durationMinutes} minutes`, {
-          sessionId: session.id,
-          durationMinutes,
-        });
+        await this.logActivity(
+          event.organization_id,
+          options?.reason === 'idle_timeout' ? 'SESSION_AUTO_STOPPED_IDLE' : 'SESSION_STOPPED',
+          options?.reason === 'idle_timeout'
+            ? `Session auto-stopped after 5 min idle (room set to idle). Active duration counted: ${durationMinutes} min`
+            : `Session stopped. Duration: ${durationMinutes} minutes`,
+          {
+            sessionId: session.id,
+            durationMinutes,
+            reason: options?.reason || 'manual',
+          }
+        );
+
+        // If no other rooms remain live in this event, revert event status from 'live' -> 'scheduled'
+        if (event.status === 'live' && isSupabaseConfigured()) {
+          const admin = getSupabaseAdmin();
+          if (admin) {
+            const { count: remainingLive } = await admin
+              .from('translation_rooms')
+              .select('id', { count: 'exact', head: true })
+              .eq('event_id', event.id)
+              .eq('status', 'live');
+            if ((remainingLive ?? 0) === 0) {
+              await admin
+                .from('events')
+                .update({ status: 'scheduled', updated_at: new Date().toISOString() })
+                .eq('id', event.id)
+                .eq('status', 'live');
+              const cachedEv = store.events.get(event.id);
+              if (cachedEv && cachedEv.status === 'live') {
+                cachedEv.status = 'scheduled';
+                store.events.set(event.id, cachedEv);
+              }
+            }
+          }
+        }
       }
     }
 
     return { session, usageMinutes: durationMinutes };
+  },
+
+  /**
+   * Auto-stops live translator sessions that have sent no heartbeat/audio stream
+   * for >= 5 minutes (e.g. browser tab closed abruptly). Sets room back to 'idle'
+   * and bills ended_at at the LAST active heartbeat so zero idle minutes are counted.
+   */
+  async expireStaleTranslatorSessions(roomIds?: string[]): Promise<number> {
+    const TRANSLATOR_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+    const nowMs = Date.now();
+    let expiredCount = 0;
+
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        try {
+          let sessQuery = admin
+            .from('translator_sessions')
+            .select('id, translation_room_id, started_at, last_heartbeat_at')
+            .eq('status', 'live');
+          if (roomIds && roomIds.length > 0) {
+            sessQuery = sessQuery.in('translation_room_id', roomIds);
+          }
+
+          let { data: liveSessions, error: sessErr } = await sessQuery;
+          if (sessErr && isSchemaColumnError(sessErr)) {
+            let fallbackQuery = admin
+              .from('translator_sessions')
+              .select('id, translation_room_id, started_at')
+              .eq('status', 'live');
+            if (roomIds && roomIds.length > 0) {
+              fallbackQuery = fallbackQuery.in('translation_room_id', roomIds);
+            }
+            const fbRes = await fallbackQuery;
+            liveSessions = fbRes.data as any;
+          }
+
+          if (liveSessions && liveSessions.length > 0) {
+            const targetRoomIds = Array.from(
+              new Set(liveSessions.map((s: any) => s.translation_room_id).filter(Boolean))
+            );
+            const { data: roomRows } = targetRoomIds.length > 0
+              ? await admin
+                  .from('translation_rooms')
+                  .select('id, updated_at')
+                  .in('id', targetRoomIds)
+              : { data: [] };
+            const roomUpdatedMap = new Map<string, string>();
+            for (const r of roomRows || []) {
+              roomUpdatedMap.set((r as any).id, (r as any).updated_at);
+            }
+
+            for (const s of liveSessions as any[]) {
+              const roomUpdated = roomUpdatedMap.get(s.translation_room_id);
+              const lastActiveStr = s.last_heartbeat_at || roomUpdated || s.started_at;
+              const lastActiveMs = new Date(lastActiveStr).getTime();
+              if (Number.isFinite(lastActiveMs) && nowMs - lastActiveMs >= TRANSLATOR_IDLE_TIMEOUT_MS) {
+                await this.stopTranslatorSession(s.id, {
+                  endedAt: new Date(lastActiveMs).toISOString(),
+                  reason: 'idle_timeout',
+                });
+                expiredCount++;
+              }
+            }
+          }
+          return expiredCount;
+        } catch (err) {
+          console.warn('[Repository] expireStaleTranslatorSessions warning:', err);
+        }
+      }
+    }
+
+    // Memory / local JSON fallback
+    const roomFilter = roomIds && roomIds.length > 0 ? new Set(roomIds) : null;
+    for (const s of Array.from(store.translatorSessions.values())) {
+      if (s.status !== 'live') continue;
+      if (roomFilter && !roomFilter.has(s.translation_room_id)) continue;
+      const room = store.translationRooms.get(s.translation_room_id);
+      const lastActiveStr = s.last_heartbeat_at || room?.updated_at || s.started_at;
+      const lastActiveMs = new Date(lastActiveStr).getTime();
+      if (Number.isFinite(lastActiveMs) && nowMs - lastActiveMs >= TRANSLATOR_IDLE_TIMEOUT_MS) {
+        await this.stopTranslatorSession(s.id, {
+          endedAt: new Date(lastActiveMs).toISOString(),
+          reason: 'idle_timeout',
+        });
+        expiredCount++;
+      }
+    }
+    return expiredCount;
   },
 
   // AUDIENCE LISTENERS (Accurate Unique Counting & Real-time Stale Eviction)
@@ -1989,6 +2139,9 @@ export const Repository = {
       }
 
       if (roomIds && roomIds.length > 0) {
+        // Expire abandoned translator broadcasts (>= 5 min without heartbeat) before calculating live minutes
+        await this.expireStaleTranslatorSessions(roomIds);
+
         // Fetch live translator sessions and audience sessions in parallel
         let audQuery = admin
           .from('audience_sessions')

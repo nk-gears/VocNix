@@ -160,6 +160,7 @@ export interface TranslatorSession {
   translator_id?: string;
   status: SessionStatus;
   started_at: string;
+  last_heartbeat_at?: string;
   paused_at?: string;
   ended_at?: string;
   duration_seconds: number;

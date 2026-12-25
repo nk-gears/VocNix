@@ -19,8 +19,9 @@ For multilingual events, organizers currently have to copy and share a separate 
    - Changing the event's translator password automatically invalidates all previously issued unlock cookies.
    - `POST /api/livekit/translator-token` accepts a valid unlock cookie for that event so clicking a language card opens `/translator/room/<token>` directly into the broadcast booth without asking for the password again.
    - Direct anonymous visits to `/translator/room/<token>` remain password-protected as before.
-4. **Dashboard Integration:**
-   - Event cards in `app/dashboard/page.tsx` provide **Translator Link** (copy), **QR**, and **Open** buttons alongside the Common Audience Link controls.
+4. **Dashboard & Super Admin Integration:**
+   - Event cards **and** the Edit Event modal in `app/dashboard/page.tsx` provide **Translator Portal Link** (copy), **QR**, and **Open** buttons alongside the Common Audience Link controls.
+   - Super Admin `/admin` (`components/admin/LiveKitConfigsPanel.tsx` events table) also provides **Copy Audience Link** and **Copy Translator Portal Link** (+ Open) buttons for every event across all organizations.
 
 ## 3. Acceptance Criteria
 - Visiting `/<event-name>-<eventId>/translate` unauthenticated shows the password gate and leaks zero `secure_room_token` values or `translator_password`.
