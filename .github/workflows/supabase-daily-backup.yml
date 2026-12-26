@@ -1,0 +1,116 @@
+# Daily encrypted backup of the VocNix Supabase PostgreSQL database.
+#
+# Required GitHub Repository Secrets (Settings -> Secrets and variables -> Actions):
+#   1. SUPABASE_DB_URL    -> Supabase Session Pooler URI (IPv4-compatible!)
+#                            Example: postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
+#   2. BACKUP_PASSPHRASE  -> Strong passphrase used to encrypt the backup archive with AES-256-CBC (PBKDF2)
+#
+# Never commit plaintext backups or passphrases to git.
+# See docs/BACKUP-AND-RESTORE.md for setup and restore instructions.
+
+name: Daily Supabase Backup
+
+on:
+  schedule:
+    # Runs daily at 02:00 UTC (07:30 IST)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-daily-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Encrypted pg_dump Backup
+    if: github.repository == 'nk-gears/VocNix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Validate required secrets
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::Missing GitHub Secret: SUPABASE_DB_URL (use Supabase Session Pooler IPv4 URI)."
+            exit 1
+          fi
+          if [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::error::Missing GitHub Secret: BACKUP_PASSPHRASE."
+            exit 1
+          fi
+
+      - name: Install PostgreSQL 17 client (pg_dump)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y curl ca-certificates gnupg
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -y
+          sudo apt-get install -y postgresql-client-17
+          pg_dump --version
+
+      - name: Dump, compress, and encrypt database
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          STAMP=$(date -u +%Y-%m-%d_%H-%M-%S)
+          WORK_DIR="$RUNNER_TEMP/vocnix-backup"
+          mkdir -p "$WORK_DIR"
+          RAW_DUMP="$WORK_DIR/vocnix_public_${STAMP}.sql.gz"
+          ENC_FILE="$WORK_DIR/vocnix_public_${STAMP}.sql.gz.enc"
+          SUM_FILE="$WORK_DIR/vocnix_public_${STAMP}.sql.gz.enc.sha256"
+
+          echo "Starting pg_dump for public schema..."
+          pg_dump "$SUPABASE_DB_URL" \
+            --schema=public \
+            --no-owner \
+            --no-privileges \
+            --clean \
+            --if-exists \
+            --format=plain \
+            | gzip -9 > "$RAW_DUMP"
+
+          RAW_SIZE=$(stat -c%s "$RAW_DUMP")
+          echo "Compressed dump size: ${RAW_SIZE} bytes"
+          if [ "$RAW_SIZE" -lt 256 ]; then
+            echo "::error::Backup file looks unexpectedly empty (${RAW_SIZE} bytes)."
+            exit 1
+          fi
+
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 \
+            -in "$RAW_DUMP" \
+            -out "$ENC_FILE" \
+            -pass env:BACKUP_PASSPHRASE
+
+          (cd "$WORK_DIR" && sha256sum "$(basename "$ENC_FILE")" > "$(basename "$SUM_FILE")")
+          rm -f "$RAW_DUMP"
+
+          echo "BACKUP_STAMP=$STAMP" >> "$GITHUB_ENV"
+          echo "BACKUP_DIR=$WORK_DIR" >> "$GITHUB_ENV"
+          ls -lh "$WORK_DIR"
+
+      - name: Upload encrypted backup artifact (30-day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: vocnix-supabase-backup-${{ env.BACKUP_STAMP }}
+          path: |
+            ${{ env.BACKUP_DIR }}/*.sql.gz.enc
+            ${{ env.BACKUP_DIR }}/*.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Clean up temporary files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/vocnix-backup"
