@@ -19,7 +19,7 @@ VocNix runs on the Supabase Free tier, which does not include automated daily ba
    - Encrypts compressed dump using `openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 -pass env:BACKUP_PASSPHRASE`.
    - Generates a SHA-256 checksum alongside the encrypted archive.
    - Uploads strictly as a GitHub Actions Artifact with `retention-days: 30` (never committed to git).
-   - Optionally uploads the encrypted archive + checksum to an FTP/FTPS path via `curl --ftp-create-dirs` when `FTP_HOST`, `FTP_USER`, and `FTP_PASSWORD` secrets are configured (defaults to FTPS `--ssl-reqd` via `FTP_TLS=true`).
+   - FTP/FTPS upload step is kept in the workflow but **disabled** (`if: false`) for now so backups stay strictly inside GitHub Actions Artifacts until explicitly re-enabled.
    - Always deletes plaintext temporary `.sql.gz` files.
 4. **Documentation:**
    - `docs/BACKUP-AND-RESTORE.md` documents secret setup (including IPv4 Session Pooler note), manual testing, decryption, and restore commands.

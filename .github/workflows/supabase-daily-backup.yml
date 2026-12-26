@@ -119,7 +119,8 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Upload encrypted backup to FTP/FTPS (optional)
+      - name: Upload encrypted backup to FTP/FTPS (disabled for now)
+        if: false
         env:
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}

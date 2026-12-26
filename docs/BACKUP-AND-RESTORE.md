@@ -25,8 +25,8 @@ Go to **GitHub → `nk-gears/VocNix` → Settings → Secrets and variables → 
   openssl rand -base64 32
   ```
 
-### Optional Secrets: Push Encrypted Backup to FTP / FTPS
-If you also want each encrypted `.sql.gz.enc` + `.sha256` file copied to an FTP server, add these secrets (otherwise the FTP step is automatically skipped):
+### Optional Secrets: Push Encrypted Backup to FTP / FTPS *(currently disabled)*
+FTP push is currently **on hold** (`if: false` in `.github/workflows/supabase-daily-backup.yml`), so backups are saved only inside **GitHub Actions Artifacts (30-day retention)**. When you want to enable FTP later, remove `if: false` and add these secrets:
 
 | Secret | Required | Example / Default |
 |---|---|---|
