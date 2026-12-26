@@ -9,7 +9,7 @@ VocNix runs on the Supabase Free tier, which does not include automated daily ba
 
 ## 2. Requirements
 1. **Schedule & Manual Trigger:**
-   - GitHub Actions workflow `.github/workflows/supabase-daily-backup.yml` runs daily at `02:00 UTC` (`07:30 IST`) and supports manual `workflow_dispatch`.
+   - GitHub Actions workflow `.github/workflows/supabase-daily-backup.yml` runs daily at `16:30 UTC` (`22:00 IST` / `10:00 PM IST`) and supports manual `workflow_dispatch`.
    - Restricted to `github.repository == 'nk-gears/VocNix'`.
 2. **True PostgreSQL Backup:**
    - Uses `pg_dump` (PGDG client v17, compatible with Supabase PG 15/16/17) against GitHub Secret `SUPABASE_DB_URL` (Session Pooler IPv4 connection string).

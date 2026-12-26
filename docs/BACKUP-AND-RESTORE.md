@@ -1,7 +1,7 @@
 # Daily Supabase Backup & Restore Guide
 
 VocNix runs on the **Supabase Free tier**, which does not include automated daily backups.  
-The workflow [`.github/workflows/supabase-daily-backup.yml`](../.github/workflows/supabase-daily-backup.yml) creates a daily encrypted `pg_dump` backup at **02:00 UTC (07:30 IST)** and stores it as a **GitHub Actions Artifact** for **30 days**.
+The workflow [`.github/workflows/supabase-daily-backup.yml`](../.github/workflows/supabase-daily-backup.yml) creates a daily encrypted `pg_dump` backup at **16:30 UTC (22:00 IST / 10:00 PM IST)** and stores it as a **GitHub Actions Artifact** for **30 days**.
 
 > **Security:** Plaintext backups are **never** committed to git. Archives are encrypted with **AES-256-CBC (PBKDF2, 100k iterations)** before upload.
 
