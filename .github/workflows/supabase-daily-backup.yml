@@ -5,6 +5,14 @@
 #                            Example: postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
 #   2. BACKUP_PASSPHRASE  -> Strong passphrase used to encrypt the backup archive with AES-256-CBC (PBKDF2)
 #
+# Optional FTP/FTPS Repository Secrets (if set, encrypted backup is also uploaded to FTP):
+#   3. FTP_HOST           -> e.g. ftp.example.com
+#   4. FTP_USER           -> FTP username
+#   5. FTP_PASSWORD       -> FTP password
+#   6. FTP_REMOTE_PATH    -> Optional remote directory, e.g. /backups/vocnix (defaults to /)
+#   7. FTP_PORT           -> Optional port (defaults to 21)
+#   8. FTP_TLS            -> Optional: 'true' (default, uses FTPS via --ssl-reqd) or 'false' (plain FTP)
+#
 # Never commit plaintext backups or passphrases to git.
 # See docs/BACKUP-AND-RESTORE.md for setup and restore instructions.
 
@@ -110,6 +118,48 @@ jobs:
             ${{ env.BACKUP_DIR }}/*.sha256
           retention-days: 30
           if-no-files-found: error
+
+      - name: Upload encrypted backup to FTP/FTPS (optional)
+        env:
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_REMOTE_PATH: ${{ secrets.FTP_REMOTE_PATH }}
+          FTP_PORT: ${{ secrets.FTP_PORT }}
+          FTP_TLS: ${{ secrets.FTP_TLS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$FTP_HOST" ] || [ -z "$FTP_USER" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "FTP secrets not fully configured; skipping FTP upload (GitHub Artifact saved)."
+            exit 0
+          fi
+
+          PORT="${FTP_PORT:-21}"
+          REMOTE_DIR="${FTP_REMOTE_PATH:-/}"
+          # Strip leading/trailing slashes safely for curl ftp:// URL
+          REMOTE_DIR="${REMOTE_DIR#/}"
+          REMOTE_DIR="${REMOTE_DIR%/}"
+
+          CURL_TLS_ARGS=()
+          if [ "${FTP_TLS:-true}" != "false" ]; then
+            CURL_TLS_ARGS+=(--ssl-reqd)
+          fi
+
+          for FILE in "$BACKUP_DIR"/*.sql.gz.enc "$BACKUP_DIR"/*.sha256; do
+            BASENAME=$(basename "$FILE")
+            if [ -n "$REMOTE_DIR" ]; then
+              TARGET_URL="ftp://${FTP_HOST}:${PORT}/${REMOTE_DIR}/${BASENAME}"
+            else
+              TARGET_URL="ftp://${FTP_HOST}:${PORT}/${BASENAME}"
+            fi
+            echo "Uploading encrypted file to ${TARGET_URL}..."
+            curl --fail --silent --show-error --ftp-create-dirs \
+              "${CURL_TLS_ARGS[@]}" \
+              --user "${FTP_USER}:${FTP_PASSWORD}" \
+              --upload-file "$FILE" \
+              "$TARGET_URL"
+          done
+          echo "FTP upload completed successfully."
 
       - name: Clean up temporary files
         if: always()

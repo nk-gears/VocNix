@@ -25,6 +25,20 @@ Go to **GitHub → `nk-gears/VocNix` → Settings → Secrets and variables → 
   openssl rand -base64 32
   ```
 
+### Optional Secrets: Push Encrypted Backup to FTP / FTPS
+If you also want each encrypted `.sql.gz.enc` + `.sha256` file copied to an FTP server, add these secrets (otherwise the FTP step is automatically skipped):
+
+| Secret | Required | Example / Default |
+|---|---|---|
+| `FTP_HOST` | Yes (for FTP) | `ftp.yourdomain.com` |
+| `FTP_USER` | Yes (for FTP) | `vocnix-backup` |
+| `FTP_PASSWORD` | Yes (for FTP) | Strong FTP password |
+| `FTP_REMOTE_PATH` | Optional | `/backups/vocnix` (defaults to `/`; created automatically) |
+| `FTP_PORT` | Optional | `21` |
+| `FTP_TLS` | Optional | `true` (default, FTPS via `--ssl-reqd`) or `false` (plain FTP) |
+
+> **Security:** Only the **encrypted** `.sql.gz.enc` archive is uploaded to FTP. Keep `FTP_TLS=true` (default) whenever your server supports FTPS so FTP credentials are encrypted in transit.
+
 ---
 
 ## 2. Test It Manually
