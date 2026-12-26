@@ -22,9 +22,23 @@
 livekit.zip
 supabase/.temp/
 
-# Python Virtual Environment
+# Python Virtual Environment & Compiled / Build Artifacts
 .venv/
 __pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.dylib
+*.pyd
+*.egg-info/
+*.spec
+/dist/
+desk-apps/**/dist/
+desk-apps/**/build/
+desk-apps/**/*.app/
+desk-apps/**/*.dmg
+desk-apps/**/*.exe
+.vocnix_booth.json
 
 # Logs
 npm-debug.log*
