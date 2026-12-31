@@ -175,7 +175,13 @@ export interface AudienceSession {
   left_at?: string;
   last_heartbeat_at?: string;
   ip_hash?: string;
-  user_agent?: string;
+  ip_address?: string | null;
+  location?: string | null;
+  user_agent?: string | null;
+  device_type?: string | null;
+  device_model?: string | null;
+  browser_name?: string | null;
+  os_name?: string | null;
   created_at: string;
 }
 

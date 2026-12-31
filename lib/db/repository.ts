@@ -681,8 +681,19 @@ async function syncOrganizationAdminAccount(params: {
 const lastIdleSweepByKey = new Map<string, number>();
 let missingHeartbeatColUntil = 0;
 let missingLiveKitTableUntil = 0;
+let missingAudienceMetaColsUntil = 0;
 const SCHEMA_NEG_CACHE_MS = 5 * 60 * 1000;
 const IDLE_SWEEP_THROTTLE_MS = 30 * 1000;
+
+function isMissingColumnError(err: any): boolean {
+  const code = String(err?.code || '');
+  if (code === '42703' || code === 'PGRST204') return true;
+  const msg = String(err?.message || err?.details || '').toLowerCase();
+  return (
+    msg.includes('column') &&
+    (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('could not find'))
+  );
+}
 
 function isMissingRelationError(err: any, tableName: string): boolean {
   const msg = String(err?.message || err?.details || '').toLowerCase();
@@ -1842,19 +1853,64 @@ export const Repository = {
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
-        // Query active sessions from Supabase
-        const { data: activeList, error: qErr } = await admin
-          .from('audience_sessions')
-          .select('id, session_key, joined_at')
-          .eq('translation_room_id', roomId)
-          .is('left_at', null);
+        let sessions: any[] = [];
+        let hasHeartbeatCol = Date.now() >= missingAudienceMetaColsUntil;
 
-        if (qErr) {
-          console.error(`[Repository] Error querying active sessions for room ${roomId}:`, qErr);
+        if (hasHeartbeatCol) {
+          const { data: activeList, error: qErr } = await admin
+            .from('audience_sessions')
+            .select('id, session_key, joined_at, last_heartbeat_at')
+            .eq('translation_room_id', roomId)
+            .is('left_at', null);
+
+          if (qErr && isMissingColumnError(qErr)) {
+            missingAudienceMetaColsUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+            hasHeartbeatCol = false;
+          } else if (qErr) {
+            console.error(`[Repository] Error querying active sessions for room ${roomId}:`, qErr);
+          } else {
+            sessions = activeList || [];
+          }
         }
 
-        const sessions = activeList || [];
-        const uniqueKeys = new Set(sessions.map((s: any) => s.session_key));
+        if (!hasHeartbeatCol) {
+          const { data: activeList, error: qErr } = await admin
+            .from('audience_sessions')
+            .select('id, session_key, joined_at')
+            .eq('translation_room_id', roomId)
+            .is('left_at', null);
+
+          if (qErr) {
+            console.error(`[Repository] Error querying active sessions for room ${roomId}:`, qErr);
+          }
+          sessions = activeList || [];
+        }
+
+        // Evict stale Supabase sessions only when last_heartbeat_at column is available
+        // (avoids evicting live listeners before migration 013 is applied).
+        let liveSessions = sessions;
+        if (hasHeartbeatCol && sessions.length > 0) {
+          const staleIds: string[] = [];
+          liveSessions = [];
+          for (const s of sessions) {
+            const lastActiveMs = new Date(s.last_heartbeat_at || s.joined_at).getTime();
+            if (Number.isFinite(lastActiveMs) && lastActiveMs < staleThresholdMs) {
+              staleIds.push(s.id);
+            } else {
+              liveSessions.push(s);
+            }
+          }
+
+          if (staleIds.length > 0) {
+            await admin
+              .from('audience_sessions')
+              .update({ left_at: now })
+              .in('id', staleIds)
+              .is('left_at', null);
+          }
+        }
+
+        const uniqueKeys = new Set(liveSessions.map((s: any) => s.session_key));
         const count = uniqueKeys.size;
 
         // Only write when listener count actually changed, and do not touch updated_at
@@ -1908,8 +1964,21 @@ export const Repository = {
     return count;
   },
 
-  async registerAudienceJoin(roomId: string, sessionKey: string, meta?: { ip?: string; ua?: string }): Promise<number> {
+  async registerAudienceJoin(
+    roomId: string,
+    sessionKey: string,
+    meta?: {
+      ip?: string | null;
+      location?: string | null;
+      ua?: string | null;
+      deviceType?: string | null;
+      deviceModel?: string | null;
+      browserName?: string | null;
+      osName?: string | null;
+    }
+  ): Promise<number> {
     const now = new Date().toISOString();
+    const ipHash = meta?.ip ? meta.ip.slice(0, 10) : null;
 
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
@@ -1945,16 +2014,49 @@ export const Repository = {
           .is('left_at', null)
           .limit(1);
 
+        let tryMeta = Date.now() >= missingAudienceMetaColsUntil;
+        const metaPayload: Record<string, any> = {
+          last_heartbeat_at: now,
+          ...(meta?.ip ? { ip_address: meta.ip } : {}),
+          ...(meta?.location ? { location: meta.location } : {}),
+          ...(meta?.ua ? { user_agent: meta.ua } : {}),
+          ...(meta?.deviceType ? { device_type: meta.deviceType } : {}),
+          ...(meta?.deviceModel ? { device_model: meta.deviceModel } : {}),
+          ...(meta?.browserName ? { browser_name: meta.browserName } : {}),
+          ...(meta?.osName ? { os_name: meta.osName } : {}),
+        };
+
         if (!existing || existing.length === 0) {
-          await admin.from('audience_sessions').insert({
+          const baseInsert: Record<string, any> = {
             id: randomUUID(),
             translation_room_id: roomId,
             session_key: sessionKey,
             joined_at: now,
-            ip_hash: meta?.ip ? meta.ip.slice(0, 10) : null,
+            ip_hash: ipHash,
             user_agent: meta?.ua || null,
             created_at: now,
-          });
+          };
+
+          if (tryMeta) {
+            const { error: insErr } = await admin
+              .from('audience_sessions')
+              .insert({ ...baseInsert, ...metaPayload });
+            if (insErr && isMissingColumnError(insErr)) {
+              missingAudienceMetaColsUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+              tryMeta = false;
+            }
+          }
+          if (!tryMeta) {
+            await admin.from('audience_sessions').insert(baseInsert);
+          }
+        } else if (tryMeta) {
+          const { error: updErr } = await admin
+            .from('audience_sessions')
+            .update(metaPayload)
+            .eq('id', existing[0].id);
+          if (updErr && isMissingColumnError(updErr)) {
+            missingAudienceMetaColsUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+          }
         }
 
         // 3. Atomically recalculate and persist active listener count for this room in Supabase
@@ -1983,6 +2085,13 @@ export const Repository = {
 
     if (existing) {
       existing.last_heartbeat_at = now;
+      if (meta?.ip) existing.ip_address = meta.ip;
+      if (meta?.location) existing.location = meta.location;
+      if (meta?.ua) existing.user_agent = meta.ua;
+      if (meta?.deviceType) existing.device_type = meta.deviceType;
+      if (meta?.deviceModel) existing.device_model = meta.deviceModel;
+      if (meta?.browserName) existing.browser_name = meta.browserName;
+      if (meta?.osName) existing.os_name = meta.osName;
       store.audienceSessions.set(existing.id, existing);
     } else {
       const audSession: AudienceSession = {
@@ -1991,8 +2100,14 @@ export const Repository = {
         session_key: sessionKey,
         joined_at: now,
         last_heartbeat_at: now,
-        ip_hash: meta?.ip ? meta.ip.slice(0, 10) : undefined,
-        user_agent: meta?.ua,
+        ip_hash: ipHash || undefined,
+        ip_address: meta?.ip || null,
+        location: meta?.location || null,
+        user_agent: meta?.ua || null,
+        device_type: meta?.deviceType || null,
+        device_model: meta?.deviceModel || null,
+        browser_name: meta?.browserName || null,
+        os_name: meta?.osName || null,
         created_at: now,
       };
       store.audienceSessions.set(audSession.id, audSession);
@@ -2028,29 +2143,105 @@ export const Repository = {
     return this.recalculateRoomListenerCount(roomId);
   },
 
-  async registerAudienceHeartbeat(roomId: string, sessionKey: string): Promise<number> {
+  async registerAudienceHeartbeat(
+    roomId: string,
+    sessionKey: string,
+    meta?: {
+      ip?: string | null;
+      location?: string | null;
+      ua?: string | null;
+      deviceType?: string | null;
+      deviceModel?: string | null;
+      browserName?: string | null;
+      osName?: string | null;
+    }
+  ): Promise<number> {
     const now = new Date().toISOString();
+    const ipHash = meta?.ip ? meta.ip.slice(0, 10) : null;
 
     if (isSupabaseConfigured()) {
       const admin = getSupabaseAdmin();
       if (admin) {
-        // Ensure session exists and is active
-        const { data: existing } = await admin
-          .from('audience_sessions')
-          .select('id')
-          .eq('translation_room_id', roomId)
-          .eq('session_key', sessionKey)
-          .is('left_at', null)
-          .limit(1);
+        let tryMeta = Date.now() >= missingAudienceMetaColsUntil;
+        let existingRow: any = null;
 
-        if (!existing || existing.length === 0) {
-          await admin.from('audience_sessions').insert({
+        if (tryMeta) {
+          const { data: existing, error: selErr } = await admin
+            .from('audience_sessions')
+            .select('id, ip_address, location')
+            .eq('translation_room_id', roomId)
+            .eq('session_key', sessionKey)
+            .is('left_at', null)
+            .limit(1);
+          if (selErr && isMissingColumnError(selErr)) {
+            missingAudienceMetaColsUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+            tryMeta = false;
+          } else {
+            existingRow = existing && existing.length > 0 ? existing[0] : null;
+          }
+        }
+
+        if (!tryMeta) {
+          const { data: existing } = await admin
+            .from('audience_sessions')
+            .select('id')
+            .eq('translation_room_id', roomId)
+            .eq('session_key', sessionKey)
+            .is('left_at', null)
+            .limit(1);
+          existingRow = existing && existing.length > 0 ? existing[0] : null;
+        }
+
+        if (!existingRow) {
+          const baseInsert: Record<string, any> = {
             id: randomUUID(),
             translation_room_id: roomId,
             session_key: sessionKey,
             joined_at: now,
+            ip_hash: ipHash,
+            user_agent: meta?.ua || null,
             created_at: now,
-          });
+          };
+          if (tryMeta) {
+            const { error: insErr } = await admin.from('audience_sessions').insert({
+              ...baseInsert,
+              last_heartbeat_at: now,
+              ip_address: meta?.ip || null,
+              location: meta?.location || null,
+              device_type: meta?.deviceType || null,
+              device_model: meta?.deviceModel || null,
+              browser_name: meta?.browserName || null,
+              os_name: meta?.osName || null,
+            });
+            if (insErr && isMissingColumnError(insErr)) {
+              missingAudienceMetaColsUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+              tryMeta = false;
+            }
+          }
+          if (!tryMeta) {
+            await admin.from('audience_sessions').insert(baseInsert);
+          }
+        } else if (tryMeta) {
+          const updatePayload: Record<string, any> = { last_heartbeat_at: now };
+          if (!existingRow.ip_address && meta?.ip) {
+            updatePayload.ip_address = meta.ip;
+            updatePayload.ip_hash = ipHash;
+            if (meta.ua) updatePayload.user_agent = meta.ua;
+            if (meta.deviceType) updatePayload.device_type = meta.deviceType;
+            if (meta.deviceModel) updatePayload.device_model = meta.deviceModel;
+            if (meta.browserName) updatePayload.browser_name = meta.browserName;
+            if (meta.osName) updatePayload.os_name = meta.osName;
+          }
+          if (!existingRow.location && meta?.location) {
+            updatePayload.location = meta.location;
+          }
+          const { error: updErr } = await admin
+            .from('audience_sessions')
+            .update(updatePayload)
+            .eq('id', existingRow.id);
+          if (updErr && isMissingColumnError(updErr)) {
+            missingAudienceMetaColsUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+          }
         }
 
         return this.recalculateRoomListenerCount(roomId);
@@ -2063,6 +2254,13 @@ export const Repository = {
 
     if (existing) {
       existing.last_heartbeat_at = now;
+      if (!existing.ip_address && meta?.ip) existing.ip_address = meta.ip;
+      if (!existing.location && meta?.location) existing.location = meta.location;
+      if (!existing.user_agent && meta?.ua) existing.user_agent = meta.ua;
+      if (!existing.device_type && meta?.deviceType) existing.device_type = meta.deviceType;
+      if (!existing.device_model && meta?.deviceModel) existing.device_model = meta.deviceModel;
+      if (!existing.browser_name && meta?.browserName) existing.browser_name = meta.browserName;
+      if (!existing.os_name && meta?.osName) existing.os_name = meta.osName;
       store.audienceSessions.set(existing.id, existing);
     } else {
       const audSession: AudienceSession = {
@@ -2071,6 +2269,14 @@ export const Repository = {
         session_key: sessionKey,
         joined_at: now,
         last_heartbeat_at: now,
+        ip_hash: ipHash || undefined,
+        ip_address: meta?.ip || null,
+        location: meta?.location || null,
+        user_agent: meta?.ua || null,
+        device_type: meta?.deviceType || null,
+        device_model: meta?.deviceModel || null,
+        browser_name: meta?.browserName || null,
+        os_name: meta?.osName || null,
         created_at: now,
       };
       store.audienceSessions.set(audSession.id, audSession);

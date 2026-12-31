@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Repository } from '@/lib/db/repository';
 import { createAudienceToken } from '@/lib/livekit/tokenService';
+import { extractAudienceClientMetadata } from '@/lib/utils/device-info';
 import { randomBytes } from 'crypto';
 
 export async function POST(req: NextRequest) {
@@ -115,9 +116,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 5. Generate listener identity and restricted LiveKit audience token
-    const clientSessionKey = sessionKey || randomBytes(12).toString('hex');
-    const listenerIdentity = `listener_${clientSessionKey.slice(0, 8)}`;
+    // 5. Resolve persistent listener identity (client key -> HttpOnly cookie -> random)
+    const cookieAudId = req.cookies.get('vocnix_aud_id')?.value?.trim();
+    const providedKey = typeof sessionKey === 'string' ? sessionKey.trim().slice(0, 80) : '';
+    const clientSessionKey = providedKey || cookieAudId || `aud_${randomBytes(12).toString('hex')}`;
+    const listenerIdentity = `listener_${clientSessionKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16)}`;
 
     const token = await createAudienceToken({
       roomName: room.livekit_room_name,
@@ -125,10 +128,17 @@ export async function POST(req: NextRequest) {
       configOverride: livekitConfig,
     });
 
-    // 6. Register audience join to maintain authoritative listener counts
-    const ip = req.headers.get('x-forwarded-for') || req.ip || '';
-    const ua = req.headers.get('user-agent') || '';
-    const currentListeners = await Repository.registerAudienceJoin(room.id, clientSessionKey, { ip, ua });
+    // 6. Extract client metadata (zero external calls) and register unique audience join
+    const clientMeta = extractAudienceClientMetadata(req);
+    const currentListeners = await Repository.registerAudienceJoin(room.id, clientSessionKey, {
+      ip: clientMeta.ip,
+      location: clientMeta.location,
+      ua: clientMeta.userAgent,
+      deviceType: clientMeta.deviceType,
+      deviceModel: clientMeta.deviceModel,
+      browserName: clientMeta.browserName,
+      osName: clientMeta.osName,
+    });
 
     const response = NextResponse.json({
       success: true,
@@ -146,7 +156,7 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // 7. Lock session to this room via secure HTTP cookie
+    // 7. Lock session to this room & persist unique listener cookie via secure HTTP cookies
     const forwardedProto = req.headers.get('x-forwarded-proto');
     const host = req.headers.get('host') || '';
     const isHttps = forwardedProto === 'https' || (process.env.NODE_ENV === 'production' && !host.includes('localhost') && !host.includes('127.0.0.1'));
@@ -157,6 +167,14 @@ export async function POST(req: NextRequest) {
       sameSite: 'lax',
       path: '/',
       maxAge: 24 * 60 * 60, // 24 hours lock
+    });
+
+    response.cookies.set('vocnix_aud_id', clientSessionKey, {
+      httpOnly: true,
+      secure: isHttps,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 30 * 24 * 60 * 60, // 30 days unique listener identity
     });
 
     return response;

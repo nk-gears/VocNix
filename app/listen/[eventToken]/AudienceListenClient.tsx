@@ -82,6 +82,7 @@ export default function AudienceListenPage() {
   const [listenerCount, setListenerCount] = useState<number>(0);
   const [isExiting, setIsExiting] = useState<boolean>(false);
   const [hasExited, setHasExited] = useState<boolean>(false);
+  const [wakeLockEnabled, setWakeLockEnabled] = useState<boolean>(true);
 
   // Interactivity: Announcements & Live Updates
   const [announcements, setAnnouncements] = useState<AnnouncementData[]>([]);
@@ -93,8 +94,11 @@ export default function AudienceListenPage() {
   const sessionKeyRef = useRef<string>('');
   const lockedRoomRef = useRef<string | null>(null);
 
-  // Keep mobile screen awake while actively listening & advertise Media Session for background audio
-  const { isActive: isWakeLockActive } = useWakeLock(audioConnected && !hasExited);
+  // Keep mobile screen awake while actively listening (user-toggleable to save battery)
+  // & advertise Media Session so background playback continues when display sleeps
+  const { isSupported: isWakeLockSupported, isActive: isWakeLockActive } = useWakeLock(
+    audioConnected && !hasExited && wakeLockEnabled
+  );
   useMediaSession({
     enabled: audioConnected && !hasExited,
     title: eventData?.title || 'Live Translation',
@@ -326,7 +330,11 @@ export default function AudienceListenPage() {
 
     syncAnnouncements();
     const pollMs = audioConnected ? 45000 : 15000;
-    const intervalTimer = setInterval(syncAnnouncements, pollMs);
+    const intervalTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncAnnouncements();
+      }
+    }, pollMs);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         syncAnnouncements();
@@ -461,16 +469,38 @@ export default function AudienceListenPage() {
     };
   }, [lockedLanguage?.roomId, audioConnected, isMuted]);
 
-  // 5. Connect to the validated, locked room
-  // Persistent deterministic session key per browser tab
-  const getTabSessionKey = () => {
+  // Persistent unique listener key across disconnects, refreshes, tabs & WhatsApp reopens
+  const getPersistentSessionKey = () => {
     if (typeof window === 'undefined') return '';
-    const storageKey = `vocnix_audience_session_${eventToken}`;
-    let sKey = sessionStorage.getItem(storageKey);
+    const storageKey = `vocnix_aud_uid_${eventToken}`;
+    const cookieName = `vocnix_aud_uid_${eventToken}`;
+    let sKey: string | null = null;
+
+    try {
+      sKey = localStorage.getItem(storageKey);
+    } catch {}
+
+    if (!sKey && typeof document !== 'undefined') {
+      const match = document.cookie
+        .split('; ')
+        .find((row) => row.startsWith(`${cookieName}=`));
+      if (match) {
+        sKey = decodeURIComponent(match.split('=')[1] || '').trim() || null;
+      }
+    }
+
     if (!sKey) {
       sKey = 'aud_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now().toString(36);
-      sessionStorage.setItem(storageKey, sKey);
     }
+
+    try {
+      localStorage.setItem(storageKey, sKey);
+    } catch {}
+    try {
+      const secureAttr = window.location.protocol === 'https:' ? '; Secure' : '';
+      document.cookie = `${cookieName}=${encodeURIComponent(sKey)}; Max-Age=2592000; Path=/; SameSite=Lax${secureAttr}`;
+    } catch {}
+
     return sKey;
   };
 
@@ -487,7 +517,7 @@ export default function AudienceListenPage() {
       setError(null);
 
       // Request audience token from server (validates and sets server-side cookie lock)
-      const sKey = getTabSessionKey();
+      const sKey = getPersistentSessionKey();
       sessionKeyRef.current = sKey;
 
       const res = await fetch('/api/livekit/audience-token', {
@@ -601,7 +631,7 @@ export default function AudienceListenPage() {
         }).catch(() => {});
       }
 
-      // 3. Clear local storage locks & session keys
+      // 3. Clear room lock only (preserve persistent listener ID so rejoin counts as the same user)
       if (typeof window !== 'undefined') {
         localStorage.removeItem('vocnix_locked_room_' + eventToken);
         localStorage.removeItem('vocnix_locked_lang_' + eventToken);
@@ -640,9 +670,7 @@ export default function AudienceListenPage() {
 
   if (hasExited) {
     return (
-      <div className="max-w-md mx-auto my-12 p-8 sm:p-10 bg-slate-900/90 border border-slate-800 rounded-3xl text-center space-y-6 shadow-2xl backdrop-blur relative overflow-hidden">
-        {/* Glow accent */}
-        <div className="absolute -top-24 -left-24 w-48 h-48 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="max-w-md mx-auto my-12 p-8 sm:p-10 bg-slate-900 border border-slate-800 rounded-3xl text-center space-y-6 shadow-xl relative overflow-hidden">
 
         {/* Organization Logo or Icon */}
         {eventData?.organization?.logo_url ? (
@@ -715,7 +743,7 @@ export default function AudienceListenPage() {
       <audio ref={audioElementRef} playsInline autoPlay />
 
       {/* Global Event Header */}
-      <div className="bg-slate-900/70 border border-slate-800 rounded-3xl p-6 sm:p-7 text-center space-y-4 shadow-xl backdrop-blur">
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-7 text-center space-y-4 shadow-xl">
         {/* Organization Logo */}
         {eventData?.organization?.logo_url ? (
           <div className="flex justify-center">
@@ -736,7 +764,7 @@ export default function AudienceListenPage() {
         ) : null}
 
         <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold">
-          <Radio className="w-3.5 h-3.5 animate-pulse" />
+          <Radio className="w-3.5 h-3.5" />
           <span>{eventData?.organization?.name ? `${eventData.organization.name.toUpperCase()} • VOCNIX LIVE` : 'VOCNIX LIVE BROADCAST'}</span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
@@ -805,7 +833,7 @@ export default function AudienceListenPage() {
                       </div>
                       <div className="text-[11px] text-slate-400 flex items-center space-x-1.5">
                         <span
-                          className={`w-2 h-2 rounded-full ${isLive ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}
+                          className={`w-2 h-2 rounded-full ${isLive ? 'bg-emerald-400' : 'bg-slate-600'}`}
                         />
                         <span>{isLive ? 'Live broadcasting' : 'Ready'}</span>
                       </div>
@@ -863,10 +891,10 @@ export default function AudienceListenPage() {
           </div>
 
           {/* Connection status indicator & Listener count */}
-          <div className="flex items-center justify-center space-x-4 text-xs">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-xs">
             <div className="flex items-center space-x-1.5 text-slate-400">
               <span
-                className={`w-2.5 h-2.5 rounded-full ${audioConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}
+                className={`w-2.5 h-2.5 rounded-full ${audioConnected ? 'bg-emerald-400' : 'bg-slate-600'}`}
               />
               <span className="capitalize">{audioState}</span>
             </div>
@@ -882,30 +910,43 @@ export default function AudienceListenPage() {
                 {eventData?.useMono !== false ? 'Mono (Data Saver)' : 'Stereo Audio'}
               </span>
             </div>
-            {isWakeLockActive && (
+            {isWakeLockSupported && audioConnected && (
               <>
                 <span>•</span>
-                <div
-                  className="flex items-center space-x-1 text-amber-300"
-                  title="Screen Wake Lock is active to prevent idle display timeout"
+                <button
+                  type="button"
+                  onClick={() => setWakeLockEnabled((prev) => !prev)}
+                  className={`flex items-center space-x-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition ${
+                    wakeLockEnabled && isWakeLockActive
+                      ? 'text-amber-300 bg-amber-500/10 border-amber-500/30'
+                      : 'text-slate-400 bg-slate-950 border-slate-800 hover:text-slate-200'
+                  }`}
+                  title={
+                    wakeLockEnabled
+                      ? 'Screen stays awake. Tap to allow auto-lock and save battery (audio keeps playing).'
+                      : 'Battery saver: screen can lock. Tap to keep screen awake.'
+                  }
                 >
-                  <Sun className="w-3 h-3 text-amber-400" />
-                  <span className="text-[11px] font-medium">Screen Awake</span>
-                </div>
+                  <Sun className="w-3 h-3" />
+                  <span>{wakeLockEnabled ? 'Screen Awake' : 'Battery Saver'}</span>
+                </button>
               </>
             )}
           </div>
 
-          {/* Live Audio Visualizer */}
-          <div className="h-14 flex items-center justify-center space-x-2 py-2">
+          {/* Static lightweight audio indicator (battery-friendly: no continuous GPU animations) */}
+          <div className="h-12 flex items-center justify-center py-2">
             {audioConnected && hasRemoteTrack ? (
-              <>
-                <div className="w-1.5 h-8 bg-emerald-400 rounded-full animate-pulse" />
-                <div className="w-1.5 h-12 bg-emerald-400 rounded-full animate-pulse" />
-                <div className="w-1.5 h-10 bg-emerald-400 rounded-full animate-pulse" />
-                <div className="w-1.5 h-6 bg-emerald-400 rounded-full animate-pulse" />
-                <div className="w-1.5 h-12 bg-emerald-400 rounded-full animate-pulse" />
-              </>
+              <div className="inline-flex items-center space-x-2.5 px-4 py-2 rounded-full bg-emerald-500/10 border border-emerald-500/25">
+                <div className="flex items-center space-x-1" aria-hidden="true">
+                  <div className="w-1 h-3 bg-emerald-400 rounded-full" />
+                  <div className="w-1 h-5 bg-emerald-400 rounded-full" />
+                  <div className="w-1 h-4 bg-emerald-400 rounded-full" />
+                  <div className="w-1 h-2.5 bg-emerald-400 rounded-full" />
+                  <div className="w-1 h-5 bg-emerald-400 rounded-full" />
+                </div>
+                <span className="text-xs font-semibold text-emerald-300">Live Audio Receiving</span>
+              </div>
             ) : (
               <div className="text-xs text-slate-500 italic">
                 {audioConnected
@@ -1011,9 +1052,9 @@ export default function AudienceListenPage() {
           <div className="space-y-3 pt-2 text-left">
             {/* New incoming announcement banner toast */}
             {newAnnouncementAlert && (
-              <div className="p-3.5 rounded-2xl bg-emerald-500/15 border-2 border-emerald-400/60 shadow-lg shadow-emerald-500/20 animate-bounce flex items-start space-x-3">
+              <div className="p-3.5 rounded-2xl bg-emerald-500/15 border-2 border-emerald-400/60 shadow-lg flex items-start space-x-3">
                 <div className="p-1.5 rounded-xl bg-emerald-500 text-slate-950 flex-shrink-0 mt-0.5">
-                  <Bell className="w-4 h-4 animate-spin text-slate-950" />
+                  <Bell className="w-4 h-4 text-slate-950" />
                 </div>
                 <div className="space-y-0.5 flex-1 min-w-0">
                   <div className="flex items-center space-x-2">
@@ -1114,7 +1155,7 @@ export default function AudienceListenPage() {
 
                   <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1 border-t border-slate-900/80">
                     <span className="flex items-center space-x-1 text-emerald-400">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                       <span>Live Data Sync</span>
                     </span>
                     <span>Synchronized across audience</span>
