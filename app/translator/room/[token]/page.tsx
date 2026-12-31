@@ -38,6 +38,7 @@ import {
   Sun,
 } from 'lucide-react';
 import QRCode from 'qrcode';
+import { DisconnectReason } from 'livekit-client';
 import { AudioService, AudioConnectionStatus, AnnouncementData, MonoInputChannel } from '@/lib/audio/AudioService';
 import { useWakeLock, useMediaSession } from '@/lib/audio/useWakeLock';
 import { Mp3Recorder, RecordingState, Mp3RecordingResult } from '@/lib/audio/mp3Recorder';
@@ -87,6 +88,8 @@ export default function TranslatorRoomPage() {
 
   // Audio & Broadcast state
   const [broadcastState, setBroadcastState] = useState<'idle' | 'live' | 'paused' | 'stopped'>('idle');
+  const [isRestartingBroadcast, setIsRestartingBroadcast] = useState(false);
+  const [takeoverNotice, setTakeoverNotice] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<AudioConnectionStatus>('idle');
   const [audioLevel, setAudioLevel] = useState<number>(0);
   const [listenerCount, setListenerCount] = useState<number>(0);
@@ -117,6 +120,7 @@ export default function TranslatorRoomPage() {
   const [announcements, setAnnouncements] = useState<AnnouncementData[]>([]);
   const [announcementText, setAnnouncementText] = useState<string>('');
   const [isSendingAnnouncement, setIsSendingAnnouncement] = useState<boolean>(false);
+  const [isClearingAnnouncements, setIsClearingAnnouncements] = useState<boolean>(false);
   const [announcementSuccessMsg, setAnnouncementSuccessMsg] = useState<string | null>(null);
 
   const audioServiceRef = useRef<AudioService | null>(null);
@@ -149,6 +153,19 @@ export default function TranslatorRoomPage() {
       },
       onChannelLevelsChange: (levels) => setChannelLevels(levels),
       onInputChannelsDetected: (channels) => setDetectedInputChannels(channels),
+      onDisconnected: (reason) => {
+        if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
+          // Another translator took over this shared session.
+          // CRITICAL: Do NOT call PATCH /api/sessions/{id} stop — clear local sessionId
+          // so the new translator's active broadcast continues uninterrupted.
+          setSessionId(null);
+          setBroadcastState('stopped');
+          setTakeoverNotice(
+            'Another translator took over this language channel. Your broadcast has been stopped.'
+          );
+          setError(null);
+        }
+      },
       onError: (err) => setError(err.message),
     });
     audioServiceRef.current = service;
@@ -479,6 +496,59 @@ export default function TranslatorRoomPage() {
     }
   };
 
+  const handleClearAnnouncementText = () => {
+    setAnnouncementText('');
+    setAnnouncementSuccessMsg(null);
+  };
+
+  const handleResetAnnouncements = async () => {
+    if (!roomData?.id || announcements.length === 0) return;
+    if (!window.confirm('Reset and clear all broadcasted announcements for this room? This will also clear them from audience screens.')) {
+      return;
+    }
+
+    setIsClearingAnnouncements(true);
+    setAnnouncementSuccessMsg(null);
+    try {
+      const savedPass =
+        typeof window !== 'undefined' && token
+          ? sessionStorage.getItem(`vocnix_trn_pass_${token}`) || undefined
+          : undefined;
+
+      // 1. Delete persisted announcements for this room on the backend
+      const res = await fetch(`/api/rooms/${roomData.id}/announcements`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          secureRoomToken: token,
+          ...(savedPass ? { translatorPassword: savedPass } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to reset announcements');
+      }
+
+      // 2. Immediately notify live audience members via WebRTC DataChannel if connected
+      if (audioServiceRef.current && (broadcastState === 'live' || broadcastState === 'paused')) {
+        try {
+          await audioServiceRef.current.clearAnnouncements(roomData.id);
+        } catch (dcErr) {
+          console.warn('[Translator] WebRTC clear announcement signal warning:', dcErr);
+        }
+      }
+
+      setAnnouncements([]);
+      setAnnouncementText('');
+      setAnnouncementSuccessMsg('Announcements reset.');
+      setTimeout(() => setAnnouncementSuccessMsg(null), 3000);
+    } catch (err: any) {
+      setError(err.message || 'Failed to reset announcements');
+    } finally {
+      setIsClearingAnnouncements(false);
+    }
+  };
+
   // ==========================================================
   // TRANSLATOR CONTROLS
   // ==========================================================
@@ -556,6 +626,7 @@ export default function TranslatorRoomPage() {
 
     try {
       setError(null);
+      setTakeoverNotice(null);
       let resolvedWsUrl = wsUrl;
       if (typeof window !== 'undefined' && window.location.hostname === 'localhost' && wsUrl.includes('127.0.0.1')) {
         resolvedWsUrl = wsUrl.replace('127.0.0.1', 'localhost');
@@ -629,10 +700,74 @@ export default function TranslatorRoomPage() {
         body: JSON.stringify({ action: 'stop' }),
       });
       const data = await res.json();
+      setSessionId(null);
       setBroadcastState('stopped');
       alert(`Broadcast stopped. Total duration: ${data.usageMinutes || 0} minutes.`);
     } catch (err: any) {
       setError(err.message);
+    }
+  };
+
+  const handleRestartBroadcast = async () => {
+    if (!token || !audioServiceRef.current || isRestartingBroadcast) return;
+    setIsRestartingBroadcast(true);
+    setError(null);
+    setTakeoverNotice(null);
+    try {
+      const savedPass =
+        typeof window !== 'undefined'
+          ? sessionStorage.getItem(`vocnix_trn_pass_${token}`) || undefined
+          : undefined;
+      const payload: Record<string, any> = {
+        secureRoomToken: token,
+        translatorName: 'Translator',
+      };
+      if (savedPass) payload.translatorPassword = savedPass;
+
+      const res = await fetch('/api/livekit/translator-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        if (data.requiresPassword) {
+          setRequiresPassword(true);
+          setRoomData(null);
+          if (data.roomPreview) setRoomPreview(data.roomPreview);
+          return;
+        }
+        throw new Error(data.error || 'Failed to start a new broadcast session.');
+      }
+
+      const freshWsUrl: string = data.wsUrl;
+      const freshToken: string = data.token;
+      const freshUseMono = data.room?.useMono !== false;
+
+      let resolvedWsUrl = freshWsUrl;
+      if (typeof window !== 'undefined' && window.location.hostname === 'localhost' && freshWsUrl.includes('127.0.0.1')) {
+        resolvedWsUrl = freshWsUrl.replace('127.0.0.1', 'localhost');
+      }
+
+      setRoomData(data.room);
+      setSessionId(data.sessionId);
+      setLivekitToken(freshToken);
+      setWsUrl(resolvedWsUrl);
+      setElapsedSeconds(0);
+
+      await audioServiceRef.current.connectTranslator({
+        wsUrl: resolvedWsUrl,
+        token: freshToken,
+        audioDeviceId: selectedDeviceId || undefined,
+        useMono: freshUseMono,
+        useUsbInterfaceFallback: useUsbFallback,
+        monoChannel: monoInputChannel,
+      });
+      setBroadcastState('live');
+    } catch (err: any) {
+      setError(err.message || 'Failed to restart broadcast.');
+    } finally {
+      setIsRestartingBroadcast(false);
     }
   };
 
@@ -792,9 +927,15 @@ export default function TranslatorRoomPage() {
                 {roomPreview?.eventTitle || 'Translator Access Required'}
               </h2>
               {roomPreview?.languageName && (
-                <p className="text-xs text-slate-400">
-                  Channel: <strong className="text-emerald-400">{roomPreview.languageName}</strong>
-                </p>
+                <div className="pt-2">
+                  <span className="inline-flex items-center space-x-2 px-4 py-1.5 rounded-full bg-amber-500/20 border-2 border-amber-400/70 text-amber-200 font-extrabold text-sm tracking-wide uppercase shadow-lg shadow-amber-500/20 animate-pulse">
+                    <Globe className="w-4 h-4 text-amber-300" />
+                    <span>
+                      {roomPreview.languageName}
+                      {roomPreview.languageCode ? ` (${roomPreview.languageCode.toUpperCase()})` : ''}
+                    </span>
+                  </span>
+                </div>
               )}
             </div>
           </div>
@@ -872,7 +1013,24 @@ export default function TranslatorRoomPage() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-8 space-y-8">
+    <div className="max-w-5xl mx-auto px-4 py-8 space-y-6">
+      {/* Prominent Pulsing Language Confirmation Banner (prevents broadcasting in the wrong language room) */}
+      {roomData?.languageName && (
+        <div className="flex items-center justify-center gap-3 px-5 py-3 rounded-2xl bg-amber-500/15 border-2 border-amber-400/70 shadow-lg shadow-amber-500/15">
+          <span className="w-3 h-3 rounded-full bg-amber-400 animate-ping flex-shrink-0" />
+          <div className="flex flex-wrap items-center justify-center gap-2 text-center animate-pulse">
+            <Globe className="w-5 h-5 text-amber-300 flex-shrink-0" />
+            <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-amber-200/90">
+              Active Translator Language:
+            </span>
+            <span className="text-lg sm:text-xl font-black uppercase tracking-wide text-amber-300">
+              {roomData.languageName}
+              {roomData.languageCode ? ` (${roomData.languageCode.toUpperCase()})` : ''}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Header Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/70 border border-slate-800 p-6 rounded-2xl">
         <div className="flex items-center space-x-4">
@@ -897,13 +1055,16 @@ export default function TranslatorRoomPage() {
             <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
               {roomData?.eventTitle}
             </h1>
-            <div className="flex items-center space-x-3 text-sm text-slate-400 pt-1">
-              <span className="flex items-center space-x-1.5">
-                <Globe className="w-4 h-4 text-blue-400" />
-                <span>Language:</span>
-                <strong className="text-slate-200">{roomData?.languageName}</strong>
+            <div className="flex flex-wrap items-center gap-3 text-sm text-slate-400 pt-1">
+              <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/60 text-amber-200 font-extrabold animate-pulse">
+                <Globe className="w-4 h-4 text-amber-300" />
+                <span>Language: {roomData?.languageName}</span>
+                {roomData?.languageCode && (
+                  <span className="font-mono text-xs uppercase text-amber-300">
+                    ({roomData.languageCode})
+                  </span>
+                )}
               </span>
-              <span>•</span>
               <span className="font-mono text-xs text-slate-500 dark:text-slate-400">Session ID: {roomData?.livekitRoomName}</span>
             </div>
           </div>
@@ -1285,8 +1446,32 @@ export default function TranslatorRoomPage() {
           )}
 
           {broadcastState === 'stopped' && (
-            <div className="text-center space-y-3 py-2">
-              <p className="text-sm text-slate-300 font-medium">Broadcast completed and session recorded.</p>
+            <div className="text-center space-y-4 py-2">
+              {takeoverNotice ? (
+                <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs sm:text-sm font-medium max-w-md mx-auto">
+                  {takeoverNotice}
+                </div>
+              ) : (
+                <p className="text-sm text-slate-300 font-medium">Broadcast completed and session recorded.</p>
+              )}
+              <button
+                type="button"
+                onClick={handleRestartBroadcast}
+                disabled={isRestartingBroadcast}
+                className="px-8 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-sm inline-flex items-center space-x-2.5 transition shadow-lg shadow-emerald-500/20"
+              >
+                {isRestartingBroadcast ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Starting New Session...</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-4 h-4" />
+                    <span>START BROADCAST AGAIN</span>
+                  </>
+                )}
+              </button>
             </div>
           )}
         </div>
@@ -1492,28 +1677,56 @@ export default function TranslatorRoomPage() {
               )}
             </div>
 
-            <button
-              onClick={() => handleSendAnnouncement()}
-              disabled={isSendingAnnouncement || !announcementText.trim()}
-              className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 transition shadow-lg shadow-emerald-500/20 active:scale-95"
-            >
-              {isSendingAnnouncement ? (
-                <span>Broadcasting...</span>
-              ) : (
-                <>
-                  <Send className="w-4 h-4" />
-                  <span>Broadcast to Audience</span>
-                </>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              {announcementText.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearAnnouncementText}
+                  disabled={isSendingAnnouncement}
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 font-semibold text-xs flex items-center justify-center space-x-1.5 border border-slate-700 transition"
+                  title="Clear draft announcement text"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Clear</span>
+                </button>
               )}
-            </button>
+              <button
+                onClick={() => handleSendAnnouncement()}
+                disabled={isSendingAnnouncement || !announcementText.trim()}
+                className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 transition shadow-lg shadow-emerald-500/20 active:scale-95"
+              >
+                {isSendingAnnouncement ? (
+                  <span>Broadcasting...</span>
+                ) : (
+                  <>
+                    <Send className="w-4 h-4" />
+                    <span>Broadcast to Audience</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Announcement History Log */}
         <div className="space-y-3">
-          <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-            Broadcasted Announcements ({announcements.length})
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              Broadcasted Announcements ({announcements.length})
+            </label>
+            {announcements.length > 0 && (
+              <button
+                type="button"
+                onClick={handleResetAnnouncements}
+                disabled={isClearingAnnouncements}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-300 hover:text-red-300 border border-slate-700 hover:border-red-500/40 text-[11px] font-semibold flex items-center space-x-1.5 transition disabled:opacity-50"
+                title="Clear all broadcasted announcements for this room and audience"
+              >
+                <RotateCcw className={`w-3 h-3 ${isClearingAnnouncements ? 'animate-spin' : ''}`} />
+                <span>{isClearingAnnouncements ? 'Resetting...' : 'Reset Announcements'}</span>
+              </button>
+            )}
+          </div>
 
           {announcements.length === 0 ? (
             <div className="p-6 rounded-xl border border-dashed border-slate-800 text-center text-xs text-slate-500">

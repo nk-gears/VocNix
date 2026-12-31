@@ -4740,6 +4740,33 @@ export const Repository = {
       .slice(-limit);
   },
 
+  async clearRoomAnnouncements(roomId: string): Promise<boolean> {
+    syncStoreFromDiskIfNeeded(store);
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        const { error } = await admin
+          .from('room_announcements')
+          .delete()
+          .eq('room_id', roomId);
+        if (error && !isMissingRelationError(error, 'room_announcements')) {
+          throw new Error(`Failed to clear room announcements: ${error.message}`);
+        }
+      }
+    }
+
+    if (store.roomAnnouncements) {
+      for (const [id, ann] of Array.from(store.roomAnnouncements.entries())) {
+        if (ann.room_id === roomId) {
+          store.roomAnnouncements.delete(id);
+        }
+      }
+      persistStoreToDisk(store);
+    }
+
+    return true;
+  },
+
   // ========================================================
   // LIVEKIT SERVER CONFIGURATION MANAGEMENT (Spec 008 / 011)
   // ========================================================

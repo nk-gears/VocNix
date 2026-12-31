@@ -249,6 +249,10 @@ export default function AudienceListenPage() {
             setTimeout(() => setNewAnnouncementAlert(null), 7000);
           }
         },
+        onAnnouncementsCleared: () => {
+          setAnnouncements([]);
+          setNewAnnouncementAlert(null);
+        },
         onError: (err) => {
           setError(err.message);
         },

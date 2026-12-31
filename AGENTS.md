@@ -81,7 +81,8 @@ lib/
   email/resend.ts & templates.ts  # Transactional email via Resend
   logger/logger.ts                # Structured logging
   types/database.ts               # Shared TypeScript domain interfaces
-supabase/migrations/              # Sequential SQL migrations: 001 through 008
+supabase/migrations/              # Sequential SQL migrations: 001 through 012
+desk-apps/                        # Browser-free Line-In desktop app (Python core + macOS launcher; see docs/DeskWebApp.md)
 scripts/droplet-ssh.sh            # Interactive DigitalOcean LiveKit droplet SSH/ops script
 middleware.ts                     # Route & API RBAC guards (cookie verification + impersonation)
 ```
@@ -256,4 +257,5 @@ Engineering rules:
 - [`docs/Get-Started.md`](docs/Get-Started.md) — Local developer onboarding & droplet CLI quick reference
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — Vercel deployment checklist & env var guide
 - [`docs/audio-channel.md`](docs/audio-channel.md) — Reusable Mono vs. Stereo WebRTC bandwidth architecture
+- [`docs/DeskWebApp.md`](docs/DeskWebApp.md) — Browser-free Desktop Line-In Booth app (`desk-apps/`, macOS now & Windows planned)
 - [`tests/README.md`](tests/README.md) — Integration test suite guide

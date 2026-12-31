@@ -7,6 +7,7 @@ import {
   LocalAudioTrack,
   createLocalAudioTrack,
   ConnectionState,
+  DisconnectReason,
   TrackPublication,
   AudioPresets,
 } from 'livekit-client';
@@ -38,6 +39,8 @@ export interface AudioServiceCallbacks {
   onInputChannelsDetected?: (channels: number) => void;
   onRemoteTrackChange?: (track: RemoteTrack | null) => void;
   onAnnouncementReceived?: (announcement: AnnouncementData) => void;
+  onAnnouncementsCleared?: (roomId?: string) => void;
+  onDisconnected?: (reason?: DisconnectReason) => void;
   onError?: (err: Error) => void;
 }
 
@@ -650,8 +653,9 @@ export class AudioService {
       this.updateParticipantCount();
     });
 
-    this.room.on(RoomEvent.Disconnected, () => {
+    this.room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
       this.callbacks.onConnectionChange?.('disconnected');
+      this.callbacks.onDisconnected?.(reason);
     });
 
     this.room.on(RoomEvent.ParticipantConnected, () => {
@@ -670,6 +674,10 @@ export class AudioService {
           const rawBytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload as ArrayBuffer);
           const text = new TextDecoder().decode(rawBytes);
           const data = JSON.parse(text);
+          if (data && data.type === 'announcements_cleared') {
+            this.callbacks.onAnnouncementsCleared?.(data.roomId);
+            return;
+          }
           if (data && (data.type === 'announcement' || topic === 'announcement' || data.message)) {
             const announcement: AnnouncementData = {
               id: data.id || `ann_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
@@ -732,6 +740,25 @@ export class AudioService {
     });
 
     return announcement;
+  }
+
+  public async clearAnnouncements(roomId?: string): Promise<void> {
+    if (!this.room || !this.room.localParticipant) {
+      throw new Error('Room is not connected.');
+    }
+
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        type: 'announcements_cleared',
+        roomId,
+        clearedAt: new Date().toISOString(),
+      })
+    );
+
+    await this.room.localParticipant.publishData(payload, {
+      reliable: true,
+      topic: 'announcement',
+    });
   }
 
   private updateParticipantCount(): void {
