@@ -1013,17 +1013,17 @@ export default function TranslatorRoomPage() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-8 space-y-6">
+    <div className="max-w-3xl mx-auto px-3 sm:px-4 py-3 space-y-3">
       {/* Prominent Pulsing Language Confirmation Banner (prevents broadcasting in the wrong language room) */}
       {roomData?.languageName && (
-        <div className="flex items-center justify-center gap-3 px-5 py-3 rounded-2xl bg-amber-500/15 border-2 border-amber-400/70 shadow-lg shadow-amber-500/15">
-          <span className="w-3 h-3 rounded-full bg-amber-400 animate-ping flex-shrink-0" />
-          <div className="flex flex-wrap items-center justify-center gap-2 text-center animate-pulse">
-            <Globe className="w-5 h-5 text-amber-300 flex-shrink-0" />
-            <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-amber-200/90">
-              Active Translator Language:
+        <div className="flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-400/70">
+          <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping flex-shrink-0" />
+          <div className="flex items-center justify-center gap-1.5 text-center animate-pulse">
+            <Globe className="w-3.5 h-3.5 text-amber-300 flex-shrink-0" />
+            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-200/90">
+              Active Language:
             </span>
-            <span className="text-lg sm:text-xl font-black uppercase tracking-wide text-amber-300">
+            <span className="text-sm sm:text-base font-black uppercase tracking-wide text-amber-300">
               {roomData.languageName}
               {roomData.languageCode ? ` (${roomData.languageCode.toUpperCase()})` : ''}
             </span>
@@ -1031,11 +1031,11 @@ export default function TranslatorRoomPage() {
         </div>
       )}
 
-      {/* Header Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/70 border border-slate-800 p-6 rounded-2xl">
-        <div className="flex items-center space-x-4">
+      {/* Compact Single-Row Header Banner */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 px-3 py-2 rounded-xl">
+        <div className="flex items-center space-x-2.5 min-w-0">
           {roomData?.organization?.logo_url ? (
-            <div className="w-14 h-14 rounded-2xl bg-slate-950 border border-slate-800 p-2 flex items-center justify-center overflow-hidden flex-shrink-0 shadow-md">
+            <div className="w-8 h-8 rounded-lg bg-slate-950 border border-slate-800 p-1 flex items-center justify-center overflow-hidden flex-shrink-0">
               <img
                 src={roomData.organization.logo_url}
                 alt={roomData.organization.name || 'Organization Logo'}
@@ -1043,52 +1043,52 @@ export default function TranslatorRoomPage() {
               />
             </div>
           ) : roomData?.organization?.name ? (
-            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-extrabold text-lg flex-shrink-0 shadow-md">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-extrabold text-xs flex-shrink-0">
               {roomData.organization.name.slice(0, 2).toUpperCase()}
             </div>
           ) : null}
-          <div className="space-y-1">
-            <div className="flex items-center space-x-2 text-xs font-semibold text-emerald-400 uppercase tracking-wider">
-              <Radio className="w-4 h-4 animate-pulse" />
-              <span>{roomData?.organization?.name ? `${roomData.organization.name} • Translator Booth` : 'Translator Control Room'}</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-              {roomData?.eventTitle}
-            </h1>
-            <div className="flex flex-wrap items-center gap-3 text-sm text-slate-400 pt-1">
-              <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/60 text-amber-200 font-extrabold animate-pulse">
-                <Globe className="w-4 h-4 text-amber-300" />
-                <span>Language: {roomData?.languageName}</span>
-                {roomData?.languageCode && (
-                  <span className="font-mono text-xs uppercase text-amber-300">
-                    ({roomData.languageCode})
-                  </span>
-                )}
-              </span>
-              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">Session ID: {roomData?.livekitRoomName}</span>
-            </div>
-          </div>
+          <h1
+            className="text-xs sm:text-sm font-bold text-white tracking-tight truncate"
+            title={
+              roomData?.organization?.name
+                ? `${roomData.organization.name} • Translator Booth - ${roomData?.eventTitle || ''}`
+                : `Translator Booth - ${roomData?.eventTitle || ''}`
+            }
+          >
+            {roomData?.organization?.name ? (
+              <>
+                <span className="text-emerald-400">{roomData.organization.name} • Translator Booth</span>
+                <span className="text-slate-500 mx-1">-</span>
+              </>
+            ) : (
+              <>
+                <span className="text-emerald-400">Translator Booth</span>
+                <span className="text-slate-500 mx-1">-</span>
+              </>
+            )}
+            <span>{roomData?.eventTitle}</span>
+          </h1>
         </div>
 
         {/* Actions & Live status badge */}
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-1.5 flex-shrink-0">
           {roomData?.eventPublicToken && (
             <>
               {/* Language-Specific Audience Link */}
               <button
                 onClick={handleCopyLink}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1.5 transition shadow-sm active:scale-95"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center space-x-1 transition active:scale-95"
                 title={`Copy ${roomData?.languageName || ''} Audience Link`}
               >
                 {copiedLink ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Copied {roomData?.languageName ? `${roomData.languageName} ` : ''}Link!</span>
+                    <Check className="w-3 h-3 text-emerald-400" />
+                    <span>Copied</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5 text-blue-400" />
-                    <span>{roomData?.languageName ? `${roomData.languageName} Audience Link` : 'Audience Link'}</span>
+                    <Copy className="w-3 h-3 text-blue-400" />
+                    <span>Link</span>
                   </>
                 )}
               </button>
@@ -1096,32 +1096,27 @@ export default function TranslatorRoomPage() {
               {/* Language-Specific QR Code Button */}
               <button
                 onClick={() => setIsShareModalOpen(true)}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 flex items-center space-x-1.5 transition shadow-sm active:scale-95"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 flex items-center space-x-1 transition active:scale-95"
                 title={`View ${roomData?.languageName || ''} QR Code`}
               >
-                <QrCode className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{roomData?.languageName ? `${roomData.languageName} QR Code` : 'QR Code'}</span>
+                <QrCode className="w-3 h-3 text-emerald-400" />
+                <span>QR</span>
               </button>
             </>
           )}
 
-          <div className="px-3 py-1.5 rounded-xl text-xs font-medium border flex items-center space-x-1.5 bg-slate-900/60 border-slate-800 text-slate-300">
-            <Radio className="w-3.5 h-3.5 text-emerald-400" />
-            <span>{roomData?.useMono !== false ? 'Mono (Bandwidth Saver)' : 'Stereo (Full)'}</span>
-          </div>
-
           {isWakeLockActive && (
             <div
-              className="px-3 py-1.5 rounded-xl text-xs font-medium border flex items-center space-x-1.5 bg-amber-500/10 border-amber-500/30 text-amber-300"
-              title="Screen Wake Lock is active to prevent idle display timeout during broadcast"
+              className="p-1 rounded-lg border flex items-center bg-amber-500/10 border-amber-500/30 text-amber-300"
+              title="Screen Wake Lock active"
+              aria-label="Screen Wake Lock active"
             >
-              <Sun className="w-3.5 h-3.5 text-amber-400" />
-              <span>Screen Awake</span>
+              <Sun className="w-3 h-3 text-amber-400" />
             </div>
           )}
 
           <div
-            className={`px-4 py-2 rounded-xl text-xs font-bold tracking-wider uppercase flex items-center space-x-2 border ${
+            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold tracking-wider uppercase flex items-center space-x-1.5 border ${
               broadcastState === 'live'
                 ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40 animate-pulse'
                 : broadcastState === 'paused'
@@ -1132,7 +1127,7 @@ export default function TranslatorRoomPage() {
             }`}
           >
             <span
-              className={`w-2.5 h-2.5 rounded-full ${
+              className={`w-1.5 h-1.5 rounded-full ${
                 broadcastState === 'live'
                   ? 'bg-emerald-400'
                   : broadcastState === 'paused'
@@ -1147,64 +1142,165 @@ export default function TranslatorRoomPage() {
 
       {/* Error alert if any during broadcast */}
       {error && (
-        <div className="p-4 bg-red-950/40 border border-red-500/40 rounded-xl flex items-start space-x-3 text-sm text-red-200">
-          <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
+        <div className="px-3 py-2 bg-red-950/40 border border-red-500/40 rounded-lg flex items-center space-x-2 text-xs text-red-200">
+          <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
           <div>
             <strong>Error:</strong> {error}
           </div>
         </div>
       )}
 
-      {/* Live Monitoring Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        {/* Listeners */}
-        <div className="bg-slate-900/40 border border-slate-800 p-5 rounded-xl space-y-1">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Live Listeners</span>
-            <Users className="w-4 h-4 text-blue-400" />
-          </div>
-          <div className="text-3xl font-black text-white">{listenerCount}</div>
-          <div className="text-xs text-slate-500">Connected to {roomData?.languageName} channel</div>
-        </div>
-
-        {/* Authoritative Timer */}
-        <div className="bg-slate-900/40 border border-slate-800 p-5 rounded-xl space-y-1">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Session Duration</span>
-            <Clock className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div className="text-3xl font-mono font-black text-white">{formatTimer(elapsedSeconds)}</div>
-          <div className="text-xs text-slate-500">Authoritative broadcast time</div>
-        </div>
-
-        {/* WebRTC State */}
-        <div className="bg-slate-900/40 border border-slate-800 p-5 rounded-xl space-y-1">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Audio Pipeline</span>
-            <Radio className="w-4 h-4 text-purple-400" />
-          </div>
-          <div className="text-xl font-bold text-white capitalize">{connectionStatus}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Real-Time Audio Connection</div>
-        </div>
-      </div>
-
       {/* Main Broadcast Console */}
-      <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-6 sm:p-8 space-y-8">
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-white flex items-center space-x-2">
-              <Mic className="w-5 h-5 text-emerald-400" />
-              <span>Microphone & Audio Input</span>
+      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-4">
+        {/* Minimal Icon Statistics Strip */}
+        <div className="flex items-center justify-center gap-2 sm:gap-3 text-[11px]">
+          <div
+            className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-slate-950/80 border border-slate-800 text-slate-200"
+            title={`Live Listeners connected to ${roomData?.languageName || 'this'} channel`}
+            aria-label={`Live listeners: ${listenerCount}`}
+          >
+            <Users className="w-3 h-3 text-blue-400" />
+            <span className="font-bold tabular-nums">{listenerCount}</span>
+          </div>
+
+          <div
+            className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-slate-950/80 border border-slate-800 text-slate-200"
+            title="Session Duration (authoritative broadcast time)"
+            aria-label={`Session duration: ${formatTimer(elapsedSeconds)}`}
+          >
+            <Clock className="w-3 h-3 text-emerald-400" />
+            <span className="font-mono font-bold tabular-nums">{formatTimer(elapsedSeconds)}</span>
+          </div>
+
+          <div
+            className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-slate-950/80 border border-slate-800 text-slate-200"
+            title="Audio Pipeline connection status"
+            aria-label={`Audio pipeline status: ${connectionStatus}`}
+          >
+            <Radio
+              className={`w-3 h-3 ${
+                connectionStatus === 'connected' ? 'text-emerald-400' : 'text-purple-400'
+              }`}
+            />
+            <span className="font-semibold capitalize">{connectionStatus}</span>
+          </div>
+        </div>
+
+        {/* Centered Primary Action Controls */}
+        <div className="flex flex-wrap items-center justify-center gap-2.5 py-1">
+          {broadcastState === 'idle' && (
+            <button
+              onClick={handleStartBroadcast}
+              className="px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm flex items-center space-x-2 transition shadow-lg shadow-emerald-500/20"
+            >
+              <Mic className="w-4 h-4" />
+              <span>START LIVE BROADCAST</span>
+            </button>
+          )}
+
+          {/* Translator Audio Recorder Button */}
+          {recordingState === 'idle' && (
+            <button
+              onClick={handleStartRecording}
+              className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs sm:text-sm flex items-center space-x-2 transition shadow-lg shadow-rose-600/20"
+            >
+              <span className="w-2.5 h-2.5 rounded-full bg-white animate-pulse" />
+              <span>RECORD (MP3)</span>
+            </button>
+          )}
+
+          {broadcastState === 'live' && (
+            <>
+              <button
+                onClick={handlePauseBroadcast}
+                className="px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-xs sm:text-sm border border-amber-500/30 flex items-center space-x-1.5 transition"
+              >
+                <Pause className="w-4 h-4" />
+                <span>PAUSE</span>
+              </button>
+
+              <button
+                onClick={handleStopBroadcast}
+                className="px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-xs sm:text-sm border border-red-500/30 flex items-center space-x-1.5 transition"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>STOP</span>
+              </button>
+            </>
+          )}
+
+          {broadcastState === 'paused' && (
+            <>
+              <button
+                onClick={handleResumeBroadcast}
+                className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs sm:text-sm flex items-center space-x-1.5 transition"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>RESUME</span>
+              </button>
+
+              <button
+                onClick={handleStopBroadcast}
+                className="px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-xs sm:text-sm border border-red-500/30 flex items-center space-x-1.5 transition"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>STOP</span>
+              </button>
+            </>
+          )}
+
+          {broadcastState === 'stopped' && (
+            <div className="text-center space-y-2.5">
+              {takeoverNotice ? (
+                <div className="px-3 py-2 rounded-lg bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs font-medium max-w-md mx-auto">
+                  {takeoverNotice}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400 font-medium">Broadcast stopped.</p>
+              )}
+              <button
+                type="button"
+                onClick={handleRestartBroadcast}
+                disabled={isRestartingBroadcast}
+                className="px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm inline-flex items-center space-x-2 transition shadow-lg shadow-emerald-500/20"
+              >
+                {isRestartingBroadcast ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Starting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-4 h-4" />
+                    <span>START BROADCAST AGAIN</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Microphone & Audio Input Section */}
+        <div className="space-y-2.5 pt-3 border-t border-slate-800/80">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-bold text-slate-300 flex items-center space-x-1.5">
+              <Mic className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Mic Input</span>
+              {roomData?.livekitRoomName && (
+                <span className="font-mono text-[10px] font-normal text-slate-500 hidden md:inline">
+                  • {roomData.livekitRoomName}
+                </span>
+              )}
             </h2>
             {/* Device Selector */}
             {audioDevices.length > 0 && (
-              <div className="flex items-center space-x-2 text-xs text-slate-400">
-                <Settings className="w-3.5 h-3.5" />
+              <div className="flex items-center space-x-1.5 text-xs text-slate-400">
+                <Settings className="w-3 h-3" />
                 <select
                   value={selectedDeviceId}
                   onChange={(e) => setSelectedDeviceId(e.target.value)}
                   disabled={broadcastState !== 'idle'}
-                  className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200 text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                  className="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-slate-200 text-[11px] focus:outline-none focus:border-emerald-500 disabled:opacity-50 max-w-[200px]"
                 >
                   {audioDevices.map((d) => (
                     <option key={d.deviceId} value={d.deviceId}>
@@ -1216,16 +1312,16 @@ export default function TranslatorRoomPage() {
             )}
           </div>
 
-          {/* Real-time Audio VU Meter */}
-          <div className="space-y-2 bg-slate-950 p-4 rounded-xl border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400">
+          {/* Slim Real-time Audio VU Meter */}
+          <div className="space-y-1.5 bg-slate-950 px-3 py-2 rounded-lg border border-slate-800">
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
               <span className="flex items-center space-x-1.5">
-                <Volume2 className="w-4 h-4 text-slate-400" />
-                <span>Microphone Input Level</span>
+                <Volume2 className="w-3.5 h-3.5 text-slate-400" />
+                <span>Input Level</span>
               </span>
               <span className="font-mono text-emerald-400">{Math.round(audioLevel * 100)}%</span>
             </div>
-            <div className="w-full h-3 bg-slate-800 rounded-full overflow-hidden flex">
+            <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden flex">
               <div
                 className={`h-full transition-all duration-75 ${
                   audioLevel > 0.8
@@ -1258,11 +1354,11 @@ export default function TranslatorRoomPage() {
           </div>
 
           {/* Collapsible Advanced Audio Settings (USB Interface L/R Fallback) */}
-          <div className="bg-slate-950/60 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="bg-slate-950/60 border border-slate-800 rounded-lg overflow-hidden">
             <button
               type="button"
               onClick={() => setShowAdvancedAudio((prev) => !prev)}
-              className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-slate-300 hover:bg-slate-900/60 transition"
+              className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold text-slate-400 hover:text-slate-200 hover:bg-slate-900/60 transition"
             >
               <span className="flex items-center space-x-2">
                 <Sliders className="w-3.5 h-3.5 text-slate-400" />
@@ -1380,100 +1476,6 @@ export default function TranslatorRoomPage() {
               </div>
             )}
           </div>
-        </div>
-
-        {/* Action Controls */}
-        <div className="flex flex-wrap items-center justify-center gap-4 pt-4 border-t border-slate-800">
-          {broadcastState === 'idle' && (
-            <button
-              onClick={handleStartBroadcast}
-              className="px-8 py-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-base flex items-center space-x-3 transition shadow-lg shadow-emerald-500/20"
-            >
-              <Mic className="w-5 h-5" />
-              <span>START LIVE BROADCAST</span>
-            </button>
-          )}
-
-          {/* Translator Audio Recorder Button */}
-          {recordingState === 'idle' && (
-            <button
-              onClick={handleStartRecording}
-              className="px-8 py-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-base flex items-center space-x-3 transition shadow-lg shadow-rose-600/20"
-            >
-              <span className="w-3 h-3 rounded-full bg-white animate-pulse" />
-              <span>RECORD AUDIO (MP3)</span>
-            </button>
-          )}
-
-          {broadcastState === 'live' && (
-            <>
-              <button
-                onClick={handlePauseBroadcast}
-                className="px-6 py-3.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-sm border border-amber-500/30 flex items-center space-x-2 transition"
-              >
-                <Pause className="w-4 h-4" />
-                <span>PAUSE (Mute Audio)</span>
-              </button>
-
-              <button
-                onClick={handleStopBroadcast}
-                className="px-6 py-3.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-sm border border-red-500/30 flex items-center space-x-2 transition"
-              >
-                <Square className="w-4 h-4 fill-current" />
-                <span>STOP BROADCAST</span>
-              </button>
-            </>
-          )}
-
-          {broadcastState === 'paused' && (
-            <>
-              <button
-                onClick={handleResumeBroadcast}
-                className="px-6 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm flex items-center space-x-2 transition"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>RESUME (Unmute Audio)</span>
-              </button>
-
-              <button
-                onClick={handleStopBroadcast}
-                className="px-6 py-3.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-sm border border-red-500/30 flex items-center space-x-2 transition"
-              >
-                <Square className="w-4 h-4 fill-current" />
-                <span>STOP BROADCAST</span>
-              </button>
-            </>
-          )}
-
-          {broadcastState === 'stopped' && (
-            <div className="text-center space-y-4 py-2">
-              {takeoverNotice ? (
-                <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs sm:text-sm font-medium max-w-md mx-auto">
-                  {takeoverNotice}
-                </div>
-              ) : (
-                <p className="text-sm text-slate-300 font-medium">Broadcast completed and session recorded.</p>
-              )}
-              <button
-                type="button"
-                onClick={handleRestartBroadcast}
-                disabled={isRestartingBroadcast}
-                className="px-8 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-sm inline-flex items-center space-x-2.5 transition shadow-lg shadow-emerald-500/20"
-              >
-                {isRestartingBroadcast ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Starting New Session...</span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-4 h-4" />
-                    <span>START BROADCAST AGAIN</span>
-                  </>
-                )}
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Audio Recording Error Alert */}
@@ -1600,107 +1602,102 @@ export default function TranslatorRoomPage() {
       </div>
 
       {/* ==========================================================
-          INTERACTIVITY: AUDIENCE ANNOUNCEMENTS CONSOLE
+          INTERACTIVITY: AUDIENCE ANNOUNCEMENTS CONSOLE (Compact)
          ========================================================== */}
-      <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
-          <div className="space-y-1">
-            <h2 className="text-lg font-bold text-white flex items-center space-x-2">
-              <Megaphone className="w-5 h-5 text-emerald-400" />
-              <span>Audience Announcements</span>
-            </h2>
-            <p className="text-xs text-slate-400">
-              Broadcast real-time text announcements and alerts to all audience members listening in {roomData?.languageName || 'your channel'}.
-            </p>
-          </div>
+      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-white flex items-center space-x-2">
+            <Megaphone className="w-4 h-4 text-emerald-400" />
+            <span>Announcements</span>
+            <span className="text-[11px] font-normal text-slate-500">({announcements.length})</span>
+          </h2>
           <div className="flex items-center space-x-2">
-            <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs font-semibold">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>WebRTC Real-Time</span>
-            </span>
-            <span className="text-xs text-slate-500">
-              {announcements.length} {announcements.length === 1 ? 'Message' : 'Messages'}
-            </span>
-          </div>
-        </div>
-
-        {/* Quick Template Chips */}
-        <div className="space-y-2">
-          <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center space-x-1.5">
-            <MessageSquare className="w-3.5 h-3.5 text-blue-400" />
-            <span>Quick Announcement Templates</span>
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {[
-              '📢 Welcome everyone! Live translation is active.',
-              '⏸️ Short 2-minute technical break, resuming shortly.',
-              '📊 Speaker is referencing slide presentation.',
-              '❓ Audience Q&A session is now beginning.',
-              '👋 Session concluded. Thank you for listening!',
-            ].map((preset, idx) => (
+            {announcements.length > 0 && (
               <button
-                key={idx}
                 type="button"
-                onClick={() => setAnnouncementText(preset)}
-                className="px-3 py-1.5 rounded-xl text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 hover:border-emerald-500/50 transition active:scale-95 text-left"
+                onClick={handleResetAnnouncements}
+                disabled={isClearingAnnouncements}
+                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-300 hover:text-red-300 border border-slate-700 hover:border-red-500/40 text-[10px] font-semibold flex items-center space-x-1 transition disabled:opacity-50"
+                title="Clear all broadcasted announcements for this room and audience"
               >
-                {preset}
+                <RotateCcw className={`w-3 h-3 ${isClearingAnnouncements ? 'animate-spin' : ''}`} />
+                <span>{isClearingAnnouncements ? 'Resetting...' : 'Reset'}</span>
               </button>
-            ))}
+            )}
           </div>
         </div>
 
-        {/* Announcement Compose Box */}
-        <div className="space-y-3 bg-slate-950/70 p-4 rounded-xl border border-slate-800">
+        {/* Compact Quick Template Chips */}
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            '📢 Welcome! Live translation is active.',
+            '⏸️ 2-min break, resuming shortly.',
+            '📊 Referencing slide presentation.',
+            '❓ Q&A session starting.',
+            '👋 Session concluded. Thank you!',
+          ].map((preset, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => setAnnouncementText(preset)}
+              className="px-2.5 py-1 rounded-lg text-[11px] bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700/80 hover:border-emerald-500/50 transition active:scale-95"
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
+
+        {/* Compact Announcement Compose Box */}
+        <div className="space-y-2 bg-slate-950/70 p-2.5 rounded-lg border border-slate-800">
           <div className="relative">
             <textarea
               value={announcementText}
               onChange={(e) => setAnnouncementText(e.target.value.slice(0, 300))}
-              placeholder={`Type an announcement for your ${roomData?.languageName || 'audience'} listeners (e.g., "Starting in 2 minutes", "Speaker moving to next slide")...`}
-              rows={3}
-              className="w-full bg-slate-900 border border-slate-800 rounded-xl p-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition resize-none"
+              placeholder={`Message ${roomData?.languageName || 'audience'} listeners...`}
+              rows={2}
+              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs sm:text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition resize-none"
             />
-            <div className="absolute bottom-2.5 right-3 text-[11px] text-slate-500 font-mono">
+            <div className="absolute bottom-1.5 right-2.5 text-[10px] text-slate-500 font-mono">
               {announcementText.length}/300
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
-            <div className="text-xs text-slate-400">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] text-slate-500 truncate">
               {announcementSuccessMsg ? (
-                <span className="text-emerald-400 font-semibold flex items-center space-x-1.5">
-                  <CheckCircle className="w-4 h-4" />
+                <span className="text-emerald-400 font-semibold inline-flex items-center space-x-1">
+                  <CheckCircle className="w-3.5 h-3.5" />
                   <span>{announcementSuccessMsg}</span>
                 </span>
               ) : (
-                <span>Audience sees this immediately on their screen and hears a notification chime.</span>
+                <span>Instant broadcast with chime</span>
               )}
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex items-center gap-1.5 flex-shrink-0">
               {announcementText.length > 0 && (
                 <button
                   type="button"
                   onClick={handleClearAnnouncementText}
                   disabled={isSendingAnnouncement}
-                  className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 font-semibold text-xs flex items-center justify-center space-x-1.5 border border-slate-700 transition"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 font-semibold text-xs flex items-center space-x-1 border border-slate-700 transition"
                   title="Clear draft announcement text"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-3 h-3" />
                   <span>Clear</span>
                 </button>
               )}
               <button
                 onClick={() => handleSendAnnouncement()}
                 disabled={isSendingAnnouncement || !announcementText.trim()}
-                className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 transition shadow-lg shadow-emerald-500/20 active:scale-95"
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-xs flex items-center space-x-1.5 transition active:scale-95"
               >
                 {isSendingAnnouncement ? (
-                  <span>Broadcasting...</span>
+                  <span>Sending...</span>
                 ) : (
                   <>
-                    <Send className="w-4 h-4" />
-                    <span>Broadcast to Audience</span>
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Send</span>
                   </>
                 )}
               </button>
@@ -1708,67 +1705,32 @@ export default function TranslatorRoomPage() {
           </div>
         </div>
 
-        {/* Announcement History Log */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              Broadcasted Announcements ({announcements.length})
-            </label>
-            {announcements.length > 0 && (
-              <button
-                type="button"
-                onClick={handleResetAnnouncements}
-                disabled={isClearingAnnouncements}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-300 hover:text-red-300 border border-slate-700 hover:border-red-500/40 text-[11px] font-semibold flex items-center space-x-1.5 transition disabled:opacity-50"
-                title="Clear all broadcasted announcements for this room and audience"
-              >
-                <RotateCcw className={`w-3 h-3 ${isClearingAnnouncements ? 'animate-spin' : ''}`} />
-                <span>{isClearingAnnouncements ? 'Resetting...' : 'Reset Announcements'}</span>
-              </button>
-            )}
-          </div>
-
-          {announcements.length === 0 ? (
-            <div className="p-6 rounded-xl border border-dashed border-slate-800 text-center text-xs text-slate-500">
-              No announcements sent yet in this session. Messages you broadcast will appear here.
-            </div>
-          ) : (
-            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-              {announcements
-                .slice()
-                .reverse()
-                .map((ann, idx) => {
-                  const timeStr = ann.createdAt
-                    ? new Date(ann.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                    : '';
-                  return (
-                    <div
-                      key={ann.id || idx}
-                      className="p-3.5 rounded-xl bg-slate-950 border border-slate-800/80 flex items-start justify-between gap-3"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center space-x-2">
-                          <span className="text-xs font-bold text-emerald-400">
-                            {ann.senderName || 'Translator'}
-                          </span>
-                          {ann.languageCode && (
-                            <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
-                              {ann.languageCode}
-                            </span>
-                          )}
-                          <span className="text-[11px] text-slate-500 font-mono">• {timeStr}</span>
-                        </div>
-                        <p className="text-sm text-slate-200 leading-relaxed">{ann.message}</p>
-                      </div>
-                      <span className="text-[10px] text-emerald-400 font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex-shrink-0">
-                        Delivered
-                      </span>
+        {/* Compact Announcement History Log */}
+        {announcements.length === 0 ? (
+          <p className="text-[11px] text-slate-500 text-center py-1">No announcements sent yet.</p>
+        ) : (
+          <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+            {announcements
+              .slice()
+              .reverse()
+              .map((ann, idx) => {
+                const timeStr = ann.createdAt
+                  ? new Date(ann.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                  : '';
+                return (
+                  <div
+                    key={ann.id || idx}
+                    className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-800/80 flex items-start justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs text-slate-200 leading-snug break-words">{ann.message}</p>
                     </div>
-                  );
-                })}
-            </div>
-          )}
-        </div>
+                    <span className="text-[10px] text-slate-500 font-mono flex-shrink-0">{timeStr}</span>
+                  </div>
+                );
+              })}
+          </div>
+        )}
       </div>
 
       {/* Share Audience Link Modal */}
