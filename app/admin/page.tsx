@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import LiveKitConfigsPanel, { LiveKitConfigItem } from '@/components/admin/LiveKitConfigsPanel';
+import AnalyticsReportsPanel from '@/components/admin/AnalyticsReportsPanel';
 import {
   ShieldAlert,
   DollarSign,
@@ -1065,6 +1066,9 @@ export default function SuperAdminPage() {
           </table>
         </div>
       </div>
+
+      {/* Audience Analytics & Attendance Reports (By Org, Event, Date Range, Location & Language) */}
+      <AnalyticsReportsPanel />
 
       {/* LiveKit Server Configuration Management (Multi-node / Failover) */}
       <LiveKitConfigsPanel onConfigsChange={setLivekitConfigs} />

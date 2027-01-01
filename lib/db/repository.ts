@@ -5478,4 +5478,484 @@ export const Repository = {
       source: 'env',
     };
   },
+
+  // =========================================================================
+  // SUPER ADMIN ANALYTICS & REPORTING (Org / Event / Date Range / Location / Language)
+  // =========================================================================
+  async getAudienceAnalyticsReport(filters?: {
+    organizationId?: string | null;
+    eventId?: string | null;
+    startDate?: string | null; // ISO YYYY-MM-DD or full ISO string
+    endDate?: string | null;   // ISO YYYY-MM-DD or full ISO string
+  }): Promise<{
+    filters: {
+      organizationId: string | null;
+      eventId: string | null;
+      startDate: string | null;
+      endDate: string | null;
+    };
+    organizations: Array<{ id: string; name: string }>;
+    events: Array<{ id: string; title: string; organizationId: string; organizationName: string }>;
+    summary: {
+      uniqueAttendees: number;
+      totalSessions: number;
+      eventsWithActivity: number;
+      locationsCount: number;
+      languagesCount: number;
+      topLocation: string | null;
+      topLanguage: string | null;
+    };
+    byEventLanguage: Array<{
+      eventId: string;
+      eventTitle: string;
+      organizationId: string;
+      organizationName: string;
+      languageName: string;
+      languageCode: string;
+      uniqueAttendees: number;
+      totalSessions: number;
+      locationsCount: number;
+    }>;
+    byLocation: Array<{
+      location: string;
+      uniqueAttendees: number;
+      totalSessions: number;
+      languages: string[];
+    }>;
+    byDevice: Array<{
+      deviceType: string;
+      uniqueAttendees: number;
+      totalSessions: number;
+    }>;
+    byBrowser: Array<{
+      browserName: string;
+      uniqueAttendees: number;
+    }>;
+    dailyTrend: Array<{
+      date: string;
+      uniqueAttendees: number;
+      totalSessions: number;
+    }>;
+    recentSessions: Array<{
+      id: string;
+      joinedAt: string;
+      leftAt: string | null;
+      organizationName: string;
+      eventTitle: string;
+      languageName: string;
+      languageCode: string;
+      location: string;
+      ipAddress: string | null;
+      deviceType: string;
+      deviceModel: string | null;
+      browserName: string;
+      osName: string | null;
+    }>;
+    migrationRequired: boolean;
+    truncated: boolean;
+  }> {
+    const orgIdFilter = filters?.organizationId?.trim() || null;
+    const eventIdFilter = filters?.eventId?.trim() || null;
+    const rawStart = filters?.startDate?.trim() || null;
+    const rawEnd = filters?.endDate?.trim() || null;
+
+    // Normalize date boundaries (inclusive full day for YYYY-MM-DD inputs)
+    const startIso = rawStart
+      ? /^\d{4}-\d{2}-\d{2}$/.test(rawStart)
+        ? `${rawStart}T00:00:00.000Z`
+        : new Date(rawStart).toISOString()
+      : null;
+    const endIso = rawEnd
+      ? /^\d{4}-\d{2}-\d{2}$/.test(rawEnd)
+        ? `${rawEnd}T23:59:59.999Z`
+        : new Date(rawEnd).toISOString()
+      : null;
+
+    const startMs = startIso ? new Date(startIso).getTime() : null;
+    const endMs = endIso ? new Date(endIso).getTime() : null;
+
+    let orgs: Array<{ id: string; name: string }> = [];
+    let events: Array<{ id: string; title: string; organization_id: string }> = [];
+    let eventLanguages: Array<{ id: string; event_id: string; language_name: string; language_code: string }> = [];
+    let rooms: Array<{ id: string; event_id: string; event_language_id: string }> = [];
+    let sessions: any[] = [];
+    let migrationRequired = false;
+    let truncated = false;
+    const MAX_ROWS = 10000;
+
+    if (isSupabaseConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        const [orgsRes, eventsRes] = await Promise.all([
+          admin.from('organizations').select('id, name').order('name', { ascending: true }),
+          admin.from('events').select('id, title, organization_id').order('created_at', { ascending: false }),
+        ]);
+
+        orgs = (orgsRes.data || []) as any[];
+        events = (eventsRes.data || []) as any[];
+
+        const filteredEventIds = events
+          .filter((ev) => {
+            if (orgIdFilter && ev.organization_id !== orgIdFilter) return false;
+            if (eventIdFilter && ev.id !== eventIdFilter) return false;
+            return true;
+          })
+          .map((ev) => ev.id);
+
+        if (filteredEventIds.length > 0) {
+          const [langsRes, roomsRes] = await Promise.all([
+            admin
+              .from('event_languages')
+              .select('id, event_id, language_name, language_code')
+              .in('event_id', filteredEventIds),
+            admin
+              .from('translation_rooms')
+              .select('id, event_id, event_language_id')
+              .in('event_id', filteredEventIds),
+          ]);
+          eventLanguages = (langsRes.data || []) as any[];
+          rooms = (roomsRes.data || []) as any[];
+
+          const roomIds = rooms.map((r) => r.id);
+          if (roomIds.length > 0) {
+            let tryMeta = Date.now() >= missingAudienceMetaColsUntil;
+
+            const runQuery = (selectCols: string) => {
+              let q = admin
+                .from('audience_sessions')
+                .select(selectCols)
+                .in('translation_room_id', roomIds)
+                .order('joined_at', { ascending: false })
+                .limit(MAX_ROWS);
+              if (startIso) q = q.gte('joined_at', startIso);
+              if (endIso) q = q.lte('joined_at', endIso);
+              return q;
+            };
+
+            if (tryMeta) {
+              const res = await runQuery(
+                'id, translation_room_id, session_key, joined_at, left_at, ip_hash, ip_address, location, user_agent, device_type, device_model, browser_name, os_name'
+              );
+              if (res.error && isMissingColumnError(res.error)) {
+                missingAudienceMetaColsUntil = Date.now() + SCHEMA_NEG_CACHE_MS;
+                tryMeta = false;
+                migrationRequired = true;
+              } else if (res.error) {
+                throw res.error;
+              } else {
+                sessions = (res.data || []) as any[];
+              }
+            }
+
+            if (!tryMeta) {
+              migrationRequired = true;
+              const res = await runQuery(
+                'id, translation_room_id, session_key, joined_at, left_at, ip_hash, user_agent'
+              );
+              if (res.error) throw res.error;
+              sessions = (res.data || []) as any[];
+            }
+
+            if (sessions.length >= MAX_ROWS) truncated = true;
+          }
+        }
+      }
+    } else {
+      // Local in-memory / JSON fallback
+      orgs = Array.from(store.organizations.values())
+        .map((o) => ({ id: o.id, name: o.name }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      events = Array.from(store.events.values()).map((e) => ({
+        id: e.id,
+        title: e.title,
+        organization_id: e.organization_id,
+      }));
+
+      const allowedEventIds = new Set(
+        events
+          .filter((ev) => {
+            if (orgIdFilter && ev.organization_id !== orgIdFilter) return false;
+            if (eventIdFilter && ev.id !== eventIdFilter) return false;
+            return true;
+          })
+          .map((ev) => ev.id)
+      );
+
+      eventLanguages = Array.from(store.eventLanguages.values())
+        .filter((l) => allowedEventIds.has(l.event_id))
+        .map((l) => ({
+          id: l.id,
+          event_id: l.event_id,
+          language_name: l.language_name,
+          language_code: l.language_code,
+        }));
+
+      rooms = Array.from(store.translationRooms.values())
+        .filter((r) => allowedEventIds.has(r.event_id))
+        .map((r) => ({
+          id: r.id,
+          event_id: r.event_id,
+          event_language_id: r.event_language_id,
+        }));
+
+      const allowedRoomIds = new Set(rooms.map((r) => r.id));
+      sessions = Array.from(store.audienceSessions.values())
+        .filter((s) => {
+          if (!allowedRoomIds.has(s.translation_room_id)) return false;
+          const jMs = new Date(s.joined_at).getTime();
+          if (startMs !== null && Number.isFinite(startMs) && jMs < startMs) return false;
+          if (endMs !== null && Number.isFinite(endMs) && jMs > endMs) return false;
+          return true;
+        })
+        .sort((a, b) => new Date(b.joined_at).getTime() - new Date(a.joined_at).getTime());
+
+      if (sessions.length > MAX_ROWS) {
+        truncated = true;
+        sessions = sessions.slice(0, MAX_ROWS);
+      }
+    }
+
+    const orgById = new Map(orgs.map((o) => [o.id, o]));
+    const eventById = new Map(events.map((e) => [e.id, e]));
+    const langById = new Map(eventLanguages.map((l) => [l.id, l]));
+    const roomById = new Map(rooms.map((r) => [r.id, r]));
+
+    // Aggregates
+    const uniqueAll = new Set<string>();
+    const activeEventsSet = new Set<string>();
+    const languagesSet = new Set<string>();
+    const locationMap = new Map<string, { unique: Set<string>; total: number; langs: Set<string> }>();
+    const eventLangMap = new Map<
+      string,
+      {
+        eventId: string;
+        eventTitle: string;
+        organizationId: string;
+        organizationName: string;
+        languageName: string;
+        languageCode: string;
+        unique: Set<string>;
+        total: number;
+        locations: Set<string>;
+      }
+    >();
+    const deviceMap = new Map<string, { unique: Set<string>; total: number }>();
+    const browserMap = new Map<string, Set<string>>();
+    const dailyMap = new Map<string, { unique: Set<string>; total: number }>();
+    const langTotals = new Map<string, Set<string>>();
+
+    const recentSessions: Array<{
+      id: string;
+      joinedAt: string;
+      leftAt: string | null;
+      organizationName: string;
+      eventTitle: string;
+      languageName: string;
+      languageCode: string;
+      location: string;
+      ipAddress: string | null;
+      deviceType: string;
+      deviceModel: string | null;
+      browserName: string;
+      osName: string | null;
+    }> = [];
+
+    for (const s of sessions) {
+      const room = roomById.get(s.translation_room_id);
+      if (!room) continue;
+      const ev = eventById.get(room.event_id);
+      if (!ev) continue;
+      const org = orgById.get(ev.organization_id);
+      const lang = langById.get(room.event_language_id);
+
+      const sessionKey = String(s.session_key || s.id);
+      const orgName = org?.name || 'Unknown Org';
+      const eventTitle = ev.title || 'Untitled Event';
+      const langName = lang?.language_name || 'Unknown';
+      const langCode = lang?.language_code || 'xx';
+      const location = (s.location && String(s.location).trim()) || 'Unknown Location';
+      const deviceType = (s.device_type && String(s.device_type).trim()) || 'unknown';
+      const browserName = (s.browser_name && String(s.browser_name).trim()) || 'Unknown';
+      const dayKey = String(s.joined_at || '').slice(0, 10) || 'unknown';
+
+      uniqueAll.add(sessionKey);
+      activeEventsSet.add(ev.id);
+      languagesSet.add(langName);
+
+      // Event + Language
+      const elKey = `${ev.id}::${langCode.toLowerCase()}`;
+      let elEntry = eventLangMap.get(elKey);
+      if (!elEntry) {
+        elEntry = {
+          eventId: ev.id,
+          eventTitle,
+          organizationId: ev.organization_id,
+          organizationName: orgName,
+          languageName: langName,
+          languageCode: langCode,
+          unique: new Set(),
+          total: 0,
+          locations: new Set(),
+        };
+        eventLangMap.set(elKey, elEntry);
+      }
+      elEntry.unique.add(sessionKey);
+      elEntry.total += 1;
+      elEntry.locations.add(location);
+
+      // Location
+      let locEntry = locationMap.get(location);
+      if (!locEntry) {
+        locEntry = { unique: new Set(), total: 0, langs: new Set() };
+        locationMap.set(location, locEntry);
+      }
+      locEntry.unique.add(sessionKey);
+      locEntry.total += 1;
+      locEntry.langs.add(langName);
+
+      // Device
+      let devEntry = deviceMap.get(deviceType);
+      if (!devEntry) {
+        devEntry = { unique: new Set(), total: 0 };
+        deviceMap.set(deviceType, devEntry);
+      }
+      devEntry.unique.add(sessionKey);
+      devEntry.total += 1;
+
+      // Browser
+      let brEntry = browserMap.get(browserName);
+      if (!brEntry) {
+        brEntry = new Set();
+        browserMap.set(browserName, brEntry);
+      }
+      brEntry.add(sessionKey);
+
+      // Language totals
+      let ltEntry = langTotals.get(langName);
+      if (!ltEntry) {
+        ltEntry = new Set();
+        langTotals.set(langName, ltEntry);
+      }
+      ltEntry.add(sessionKey);
+
+      // Daily trend
+      if (dayKey !== 'unknown') {
+        let dEntry = dailyMap.get(dayKey);
+        if (!dEntry) {
+          dEntry = { unique: new Set(), total: 0 };
+          dailyMap.set(dayKey, dEntry);
+        }
+        dEntry.unique.add(sessionKey);
+        dEntry.total += 1;
+      }
+
+      if (recentSessions.length < 100) {
+        recentSessions.push({
+          id: s.id,
+          joinedAt: s.joined_at,
+          leftAt: s.left_at || null,
+          organizationName: orgName,
+          eventTitle,
+          languageName: langName,
+          languageCode: langCode,
+          location,
+          ipAddress: s.ip_address || s.ip_hash || null,
+          deviceType,
+          deviceModel: s.device_model || null,
+          browserName,
+          osName: s.os_name || null,
+        });
+      }
+    }
+
+    const byEventLanguage = Array.from(eventLangMap.values())
+      .map((e) => ({
+        eventId: e.eventId,
+        eventTitle: e.eventTitle,
+        organizationId: e.organizationId,
+        organizationName: e.organizationName,
+        languageName: e.languageName,
+        languageCode: e.languageCode,
+        uniqueAttendees: e.unique.size,
+        totalSessions: e.total,
+        locationsCount: e.locations.size,
+      }))
+      .sort((a, b) => b.uniqueAttendees - a.uniqueAttendees || b.totalSessions - a.totalSessions);
+
+    const byLocation = Array.from(locationMap.entries())
+      .map(([location, v]) => ({
+        location,
+        uniqueAttendees: v.unique.size,
+        totalSessions: v.total,
+        languages: Array.from(v.langs).sort(),
+      }))
+      .sort((a, b) => b.uniqueAttendees - a.uniqueAttendees || b.totalSessions - a.totalSessions);
+
+    const byDevice = Array.from(deviceMap.entries())
+      .map(([deviceType, v]) => ({
+        deviceType,
+        uniqueAttendees: v.unique.size,
+        totalSessions: v.total,
+      }))
+      .sort((a, b) => b.uniqueAttendees - a.uniqueAttendees);
+
+    const byBrowser = Array.from(browserMap.entries())
+      .map(([browserName, set]) => ({
+        browserName,
+        uniqueAttendees: set.size,
+      }))
+      .sort((a, b) => b.uniqueAttendees - a.uniqueAttendees)
+      .slice(0, 8);
+
+    const dailyTrend = Array.from(dailyMap.entries())
+      .map(([date, v]) => ({
+        date,
+        uniqueAttendees: v.unique.size,
+        totalSessions: v.total,
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const knownLocations = byLocation.filter((l) => l.location !== 'Unknown Location');
+    const topLocation = knownLocations[0]?.location || byLocation[0]?.location || null;
+    const topLanguage =
+      Array.from(langTotals.entries()).sort((a, b) => b[1].size - a[1].size)[0]?.[0] || null;
+
+    const eventOptions = events
+      .filter((e) => !orgIdFilter || e.organization_id === orgIdFilter)
+      .map((e) => ({
+        id: e.id,
+        title: e.title,
+        organizationId: e.organization_id,
+        organizationName: orgById.get(e.organization_id)?.name || 'Unknown Org',
+      }));
+
+    return {
+      filters: {
+        organizationId: orgIdFilter,
+        eventId: eventIdFilter,
+        startDate: rawStart,
+        endDate: rawEnd,
+      },
+      organizations: orgs,
+      events: eventOptions,
+      summary: {
+        uniqueAttendees: uniqueAll.size,
+        totalSessions: sessions.length,
+        eventsWithActivity: activeEventsSet.size,
+        locationsCount: knownLocations.length,
+        languagesCount: languagesSet.size,
+        topLocation,
+        topLanguage,
+      },
+      byEventLanguage,
+      byLocation,
+      byDevice,
+      byBrowser,
+      dailyTrend,
+      recentSessions,
+      migrationRequired,
+      truncated,
+    };
+  },
 };

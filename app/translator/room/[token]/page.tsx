@@ -41,7 +41,12 @@ import QRCode from 'qrcode';
 import { DisconnectReason } from 'livekit-client';
 import { AudioService, AudioConnectionStatus, AnnouncementData, MonoInputChannel } from '@/lib/audio/AudioService';
 import { useWakeLock, useMediaSession } from '@/lib/audio/useWakeLock';
-import { Mp3Recorder, RecordingState, Mp3RecordingResult } from '@/lib/audio/mp3Recorder';
+import {
+  Mp3Recorder,
+  RecordingState,
+  Mp3RecordingResult,
+  RecoverableRecording,
+} from '@/lib/audio/mp3Recorder';
 
 export default function TranslatorRoomPage() {
   const params = useParams();
@@ -115,6 +120,8 @@ export default function TranslatorRoomPage() {
   const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
   const [recordingResult, setRecordingResult] = useState<Mp3RecordingResult | null>(null);
   const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [recoverableRecordings, setRecoverableRecordings] = useState<RecoverableRecording[]>([]);
+  const [recoveringId, setRecoveringId] = useState<string | null>(null);
 
   // Announcements & Audience Interactivity state
   const [announcements, setAnnouncements] = useState<AnnouncementData[]>([]);
@@ -778,8 +785,25 @@ export default function TranslatorRoomPage() {
   };
 
   // ==========================================================
-  // MP3 AUDIO RECORDING CONTROLS
+  // MP3 AUDIO RECORDING CONTROLS (Streaming + Crash Recovery)
   // ==========================================================
+  useEffect(() => {
+    if (!roomData?.id) return;
+    Mp3Recorder.listRecoverableSessions(roomData.id)
+      .then((list) => setRecoverableRecordings(list))
+      .catch(() => {});
+  }, [roomData?.id]);
+
+  useEffect(() => {
+    if (recordingState !== 'recording' && recordingState !== 'paused') return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [recordingState]);
+
   const handleStartRecording = async () => {
     try {
       setRecordingError(null);
@@ -790,10 +814,36 @@ export default function TranslatorRoomPage() {
           onError: (err) => setRecordingError(err.message),
         });
       }
-      await mp3RecorderRef.current.start(selectedDeviceId || undefined);
+      await mp3RecorderRef.current.start(selectedDeviceId || undefined, {
+        roomId: roomData?.id,
+        languageName: roomData?.languageName,
+        eventTitle: roomData?.eventTitle,
+        bitrateKbps: 64,
+      });
     } catch (err: any) {
       setRecordingError(err.message || 'Microphone access denied or not available');
     }
+  };
+
+  const handleRecoverRecording = async (rec: RecoverableRecording) => {
+    setRecoveringId(rec.id);
+    setRecordingError(null);
+    try {
+      const recovered = await Mp3Recorder.recoverSession(rec.id);
+      const cleanLang = (rec.languageName || roomData?.languageName || 'Speech').replace(/[^a-zA-Z0-9]/g, '_');
+      const stamp = new Date(rec.createdAt).toISOString().replace(/[:.]/g, '-');
+      Mp3Recorder.downloadMp3(recovered.url, `VocNix_${cleanLang}_recovered_${stamp}.mp3`);
+      setTimeout(() => URL.revokeObjectURL(recovered.url), 10000);
+    } catch (err: any) {
+      setRecordingError(err?.message || 'Failed to recover saved recording');
+    } finally {
+      setRecoveringId(null);
+    }
+  };
+
+  const handleDiscardRecovered = async (sessionId: string) => {
+    await Mp3Recorder.discardSession(sessionId);
+    setRecoverableRecordings((prev) => prev.filter((r) => r.id !== sessionId));
   };
 
   const handlePauseRecording = () => {
@@ -824,7 +874,12 @@ export default function TranslatorRoomPage() {
   };
 
   const handleResetRecording = () => {
-    mp3RecorderRef.current?.destroy();
+    const oldId = recordingResult?.sessionId;
+    mp3RecorderRef.current?.destroy(true);
+    if (oldId) {
+      Mp3Recorder.discardSession(oldId).catch(() => {});
+      setRecoverableRecordings((prev) => prev.filter((r) => r.id !== oldId));
+    }
     setRecordingResult(null);
     setRecordingSeconds(0);
     setRecordingState('idle');
@@ -1545,8 +1600,56 @@ export default function TranslatorRoomPage() {
               </div>
             </div>
             <p className="text-xs text-rose-300/70 text-center sm:text-left">
-              Capturing genuine microphone audio in real time. Click Stop when finished to download the MP3.
+              Streaming 64 kbps mono MP3 • Auto-saved locally every 5s so long sessions won&apos;t be lost.
             </p>
+          </div>
+        )}
+
+        {/* Crash Recovery Banner for previously auto-saved IndexedDB recordings */}
+        {recordingState === 'idle' && recoverableRecordings.length > 0 && (
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Saved Local Recordings Found ({recoverableRecordings.length})
+            </div>
+            <div className="space-y-1.5">
+              {recoverableRecordings.slice(0, 3).map((rec) => (
+                <div
+                  key={rec.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800 text-xs"
+                >
+                  <div className="text-slate-200 font-mono">
+                    {formatRecordTimer(rec.durationSeconds || 0)} •{' '}
+                    {(rec.totalBytes / (1024 * 1024)).toFixed(2)} MB
+                    <span className="ml-2 text-[10px] font-sans text-slate-400">
+                      ({new Date(rec.updatedAt || rec.createdAt).toLocaleString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleRecoverRecording(rec)}
+                      disabled={recoveringId === rec.id}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-semibold text-[11px] flex items-center space-x-1 transition disabled:opacity-50"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>{recoveringId === rec.id ? 'Preparing...' : 'Download MP3'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDiscardRecovered(rec.id)}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-300 text-[11px] font-semibold transition"
+                    >
+                      Discard
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -1554,7 +1657,7 @@ export default function TranslatorRoomPage() {
         {recordingState === 'encoding' && (
           <div className="p-6 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-center space-x-3 text-slate-300 text-sm">
             <div className="w-5 h-5 rounded-full border-2 border-rose-500 border-t-transparent animate-spin" />
-            <span>Encoding live microphone speech to high quality MP3 (128 kbps)...</span>
+            <span>Finalizing saved MP3 recording...</span>
           </div>
         )}
 
