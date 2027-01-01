@@ -6,6 +6,7 @@ import {
   resolveSelectedLanguage,
 } from '@/lib/utils/audience-metadata';
 import AudienceListenClient from './AudienceListenClient';
+import { isLiveTranscriptEnabled } from '@/lib/config/features';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -51,5 +52,6 @@ export async function generateMetadata({
 }
 
 export default function AudienceListenPage() {
-  return <AudienceListenClient />;
+  const liveTranscriptEnabled = isLiveTranscriptEnabled();
+  return <AudienceListenClient liveTranscriptEnabled={liveTranscriptEnabled} />;
 }

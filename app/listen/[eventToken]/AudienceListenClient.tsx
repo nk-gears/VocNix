@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef } from 'react';
 import { useParams } from 'next/navigation';
+import dynamic from 'next/dynamic';
 import {
   Headphones,
   Volume2,
@@ -23,9 +24,15 @@ import {
   Sparkles,
   MessageSquare,
   Sun,
+  Subtitles,
 } from 'lucide-react';
 import { AudioService, AudioConnectionStatus, AnnouncementData } from '@/lib/audio/AudioService';
 import { useWakeLock, useMediaSession } from '@/lib/audio/useWakeLock';
+
+const LiveTranscriptModal = dynamic(
+  () => import('@/components/audience/LiveTranscriptModal'),
+  { ssr: false }
+);
 
 interface LanguageOption {
   id: string;
@@ -35,7 +42,13 @@ interface LanguageOption {
   roomStatus: string;
 }
 
-export default function AudienceListenPage() {
+interface AudienceListenClientProps {
+  liveTranscriptEnabled?: boolean;
+}
+
+export default function AudienceListenPage({
+  liveTranscriptEnabled = false,
+}: AudienceListenClientProps) {
   const params = useParams();
   const eventToken = params?.eventToken as string;
 
@@ -79,6 +92,8 @@ export default function AudienceListenPage() {
     } catch {}
   }, []);
   const [hasRemoteTrack, setHasRemoteTrack] = useState(false);
+  const [remoteTrackVersion, setRemoteTrackVersion] = useState(0);
+  const [isTranscriptOpen, setIsTranscriptOpen] = useState(false);
   const [listenerCount, setListenerCount] = useState<number>(0);
   const [isExiting, setIsExiting] = useState<boolean>(false);
   const [hasExited, setHasExited] = useState<boolean>(false);
@@ -232,6 +247,7 @@ export default function AudienceListenPage() {
         },
         onRemoteTrackChange: (track) => {
           setHasRemoteTrack(Boolean(track));
+          setRemoteTrackVersion((v) => v + 1);
         },
         onAnnouncementReceived: (ann) => {
           let added = false;
@@ -615,6 +631,7 @@ export default function AudienceListenPage() {
 
     try {
       // 1. Disconnect audio immediately
+      setIsTranscriptOpen(false);
       if (audioServiceRef.current) {
         audioServiceRef.current.disconnect();
       }
@@ -1040,6 +1057,19 @@ export default function AudienceListenPage() {
                 )}
               </div>
 
+              {liveTranscriptEnabled && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsTranscriptOpen(true)}
+                    className="inline-flex items-center justify-center space-x-2 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 hover:border-emerald-500/50 text-slate-200 hover:text-emerald-300 text-xs font-semibold transition active:scale-[0.99]"
+                  >
+                    <Subtitles className="w-4 h-4 text-emerald-400" />
+                    <span>Show Live Transcript</span>
+                  </button>
+                </div>
+              )}
+
               <p className="text-[11px] text-slate-500">
                 Connected to dedicated {lockedLanguage?.languageName} live stream. Audio is synchronized in real time.
               </p>
@@ -1186,6 +1216,17 @@ export default function AudienceListenPage() {
             </button>
           </div>
         </div>
+      )}
+      {/* Lazy-loaded Offline Live Transcript Modal (TinyASR WASM — gated by env flag & 0 overhead until clicked) */}
+      {liveTranscriptEnabled && isTranscriptOpen && lockedLanguage && (
+        <LiveTranscriptModal
+          open={isTranscriptOpen}
+          onClose={() => setIsTranscriptOpen(false)}
+          languageCode={lockedLanguage.languageCode}
+          languageName={lockedLanguage.languageName}
+          getRemoteAudioTrack={() => audioServiceRef.current?.getRemoteAudioMediaStreamTrack() || null}
+          trackVersion={remoteTrackVersion}
+        />
       )}
     </div>
   );

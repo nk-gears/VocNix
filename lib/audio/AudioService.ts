@@ -102,6 +102,11 @@ export class AudioService {
     return this.detectedInputChannels;
   }
 
+  /** Returns the currently subscribed remote LiveKit audio MediaStreamTrack (read-only tap for live captions). */
+  public getRemoteAudioMediaStreamTrack(): MediaStreamTrack | null {
+    return this.remoteAudioTrack?.mediaStreamTrack || null;
+  }
+
   // ==========================================================
   // TRANSLATOR AUDIO PIPELINE
   // ==========================================================

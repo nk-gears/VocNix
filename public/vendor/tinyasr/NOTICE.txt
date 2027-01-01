@@ -1,0 +1,8 @@
+tinyasr WebAssembly Runtime
+Source: https://github.com/dkaraush/tinyasr
+Models: https://huggingface.co/TelegramMessenger/TinyASR
+License: Apache License 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+
+Bundled single-threaded WebAssembly binaries (version 10):
+- tinyasr.wasm
+- tinyasr-relaxed.wasm (Relaxed SIMD)
