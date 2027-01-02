@@ -38,10 +38,20 @@ export interface AudioServiceCallbacks {
   onChannelLevelsChange?: (levels: [number, number]) => void; // [left, right] RMS 0.0 to 1.0 (USB fallback)
   onInputChannelsDetected?: (channels: number) => void;
   onRemoteTrackChange?: (track: RemoteTrack | null) => void;
+  onAudioPlaybackBlocked?: (blocked: boolean) => void;
   onAnnouncementReceived?: (announcement: AnnouncementData) => void;
   onAnnouncementsCleared?: (roomId?: string) => void;
   onDisconnected?: (reason?: DisconnectReason) => void;
   onError?: (err: Error) => void;
+}
+
+/** Detects iOS / iPadOS WebKit (Safari & in-app WebViews like WhatsApp/Instagram). */
+export function isIosWebKit(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  // iPadOS 13+ reports Macintosh in UA with multi-touch support
+  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
 }
 
 export class AudioService {
@@ -105,6 +115,111 @@ export class AudioService {
   /** Returns the currently subscribed remote LiveKit audio MediaStreamTrack (read-only tap for live captions). */
   public getRemoteAudioMediaStreamTrack(): MediaStreamTrack | null {
     return this.remoteAudioTrack?.mediaStreamTrack || null;
+  }
+
+  /** Web Audio GainNode boost is bypassed on iOS/iPadOS WebKit to avoid silent WebRTC routing & silent-switch muting. */
+  public isVolumeBoostSupported(): boolean {
+    return !isIosWebKit();
+  }
+
+  /** Ensures the native `<audio>` element is always registered and bound to any already-subscribed remote track. */
+  public setRemoteAudioElement(el: HTMLAudioElement | null): void {
+    this.remoteAudioElement = el;
+    if (!el) return;
+    this.configureAudioElement(el);
+    if (this.remoteAudioTrack) {
+      this.attachRemoteAudioTrack(this.remoteAudioTrack);
+    }
+  }
+
+  private configureAudioElement(el: HTMLAudioElement): void {
+    el.autoplay = true;
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+    el.setAttribute('x-webkit-airplay', 'allow');
+  }
+
+  private attachRemoteAudioTrack(track: RemoteTrack): void {
+    this.remoteAudioTrack = track;
+    if (this.remoteAudioElement) {
+      this.configureAudioElement(this.remoteAudioElement);
+      try {
+        track.detach(this.remoteAudioElement);
+      } catch {}
+      track.attach(this.remoteAudioElement);
+    }
+    this.teardownOutputBoostNodes();
+    this.applyOutputVolume();
+    this.tryPlayAudioElement();
+    this.callbacks.onRemoteTrackChange?.(track);
+  }
+
+  private tryPlayAudioElement(): void {
+    const el = this.remoteAudioElement;
+    if (!el || this.isOutputMuted) return;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          this.callbacks.onAudioPlaybackBlocked?.(false);
+        })
+        .catch(() => {
+          this.callbacks.onAudioPlaybackBlocked?.(true);
+        });
+    }
+  }
+
+  /** Call directly inside a user tap/click gesture to unlock playback on iOS Safari, WhatsApp WebView & strict desktop browsers. */
+  public async unlockAudioPlayback(): Promise<boolean> {
+    let unlocked = true;
+    if (this.remoteAudioElement) {
+      this.configureAudioElement(this.remoteAudioElement);
+      if (!this.isOutputMuted) {
+        this.remoteAudioElement.muted = false;
+      }
+      if (this.remoteAudioTrack) {
+        try {
+          this.remoteAudioTrack.attach(this.remoteAudioElement);
+        } catch {}
+      }
+      // Call play() synchronously before awaiting startAudio() so iOS keeps the gesture token
+      const elPlay = this.remoteAudioElement.play();
+      if (elPlay && typeof elPlay.catch === 'function') {
+        elPlay.catch(() => {
+          unlocked = false;
+        });
+      }
+    }
+
+    if (this.room) {
+      try {
+        await this.room.startAudio();
+      } catch {
+        unlocked = false;
+      }
+      if (!this.room.canPlaybackAudio) {
+        unlocked = false;
+      }
+    }
+
+    if (this.isVolumeBoostSupported() && this.currentOutputGain > 1 && !this.isOutputMuted) {
+      await this.resumeOutputAudio();
+    }
+
+    this.applyOutputVolume();
+    if (this.remoteAudioElement && !this.isOutputMuted) {
+      try {
+        await this.remoteAudioElement.play();
+        unlocked = true;
+      } catch {
+        if (this.room && !this.room.canPlaybackAudio) {
+          unlocked = false;
+        }
+      }
+    }
+
+    this.callbacks.onAudioPlaybackBlocked?.(!unlocked);
+    return unlocked;
   }
 
   // ==========================================================
@@ -471,14 +586,7 @@ export class AudioService {
       // Listen for incoming translator audio track
       this.room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, publication: TrackPublication, participant: RemoteParticipant) => {
         if (track.kind === Track.Kind.Audio) {
-          this.remoteAudioTrack = track;
-          if (this.remoteAudioElement) {
-            track.attach(this.remoteAudioElement);
-          }
-          // Re-apply current output gain / boost pipeline to the newly subscribed track
-          this.teardownOutputBoostNodes();
-          this.applyOutputVolume();
-          this.callbacks.onRemoteTrackChange?.(track);
+          this.attachRemoteAudioTrack(track);
         }
       });
 
@@ -496,6 +604,26 @@ export class AudioService {
       });
 
       await this.room.connect(params.wsUrl, params.token);
+
+      // Safety net: bind any already-subscribed remote audio track (handles reconnect races)
+      if (!this.remoteAudioTrack) {
+        for (const p of Array.from(this.room.remoteParticipants.values())) {
+          for (const pub of Array.from(p.audioTrackPublications.values())) {
+            if (pub.isSubscribed && pub.track && pub.track.kind === Track.Kind.Audio) {
+              this.attachRemoteAudioTrack(pub.track as RemoteTrack);
+              break;
+            }
+          }
+          if (this.remoteAudioTrack) break;
+        }
+      }
+
+      // Report initial browser autoplay status (e.g. iOS Safari / WhatsApp WebView)
+      if (!this.room.canPlaybackAudio) {
+        this.callbacks.onAudioPlaybackBlocked?.(true);
+      } else {
+        this.callbacks.onAudioPlaybackBlocked?.(false);
+      }
 
       this.callbacks.onConnectionChange?.('connected');
       this.updateParticipantCount();
@@ -518,7 +646,7 @@ export class AudioService {
   }
 
   public async resumeOutputAudio(): Promise<void> {
-    if (this.currentOutputGain > 1 && !this.isOutputMuted) {
+    if (this.isVolumeBoostSupported() && this.currentOutputGain > 1 && !this.isOutputMuted) {
       await this.ensureOutputBoostGraph();
       if (this.outputAudioContext && this.outputAudioContext.state === 'suspended') {
         try {
@@ -526,10 +654,14 @@ export class AudioService {
         } catch {}
       }
       this.syncOutputRouting();
+    } else if (!this.isOutputMuted) {
+      this.tryPlayAudioElement();
     }
   }
 
   private ensureOutputBoostGraph(): void {
+    // Bypass Web Audio GainNode on iOS/iPadOS WebKit (outputs silence on remote WebRTC tracks & follows silent switch)
+    if (!this.isVolumeBoostSupported()) return;
     if (!this.remoteAudioTrack?.mediaStreamTrack || typeof window === 'undefined') return;
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioCtx) return;
@@ -574,7 +706,9 @@ export class AudioService {
   private syncOutputRouting(): void {
     const el = this.remoteAudioElement;
     const effectiveGain = this.isOutputMuted ? 0 : this.currentOutputGain;
+    const boostSupported = this.isVolumeBoostSupported();
     const boostRunning =
+      boostSupported &&
       effectiveGain > 1 &&
       Boolean(this.outputGainNode) &&
       this.outputAudioContext?.state === 'running';
@@ -592,14 +726,17 @@ export class AudioService {
       }
       if (el) {
         el.muted = this.isOutputMuted || effectiveGain === 0;
-        el.volume = Math.max(0, Math.min(1, effectiveGain));
+        // iOS Safari treats el.volume as read-only (1.0); setting it is safe on all browsers
+        try {
+          el.volume = Math.max(0, Math.min(1, effectiveGain));
+        } catch {}
       }
     }
   }
 
   private applyOutputVolume(): void {
     const effectiveGain = this.isOutputMuted ? 0 : this.currentOutputGain;
-    if (effectiveGain > 1) {
+    if (this.isVolumeBoostSupported() && effectiveGain > 1) {
       this.ensureOutputBoostGraph();
     }
     this.syncOutputRouting();
@@ -669,6 +806,11 @@ export class AudioService {
 
     this.room.on(RoomEvent.ParticipantDisconnected, () => {
       this.updateParticipantCount();
+    });
+
+    this.room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      if (!this.room) return;
+      this.callbacks.onAudioPlaybackBlocked?.(!this.room.canPlaybackAudio);
     });
 
     // Real-time WebRTC DataChannel listener for announcements and interactive messages

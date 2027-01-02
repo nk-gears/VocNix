@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import {
@@ -26,7 +26,7 @@ import {
   Sun,
   Subtitles,
 } from 'lucide-react';
-import { AudioService, AudioConnectionStatus, AnnouncementData } from '@/lib/audio/AudioService';
+import { AudioService, AudioConnectionStatus, AnnouncementData, isIosWebKit } from '@/lib/audio/AudioService';
 import { useWakeLock, useMediaSession } from '@/lib/audio/useWakeLock';
 
 const LiveTranscriptModal = dynamic(
@@ -79,19 +79,26 @@ export default function AudienceListenPage({
   const [volume, setVolume] = useState<number>(1);
   const [isMuted, setIsMuted] = useState(false);
 
-  // Restore audience member's saved volume/boost level (up to 300%)
+  // Detect iOS/iPadOS WebKit (hardware volume buttons control loudness; Web Audio boost bypassed for reliability)
+  useEffect(() => {
+    setIsIosDevice(isIosWebKit());
+  }, []);
+
+  // Restore audience member's saved volume/boost level (up to 300% on non-iOS browsers)
   useEffect(() => {
     try {
       const saved = localStorage.getItem('vocnix_audience_volume');
       if (saved) {
         const parsed = parseFloat(saved);
         if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 3) {
-          setVolume(parsed);
+          setVolume(isIosWebKit() ? Math.min(1, parsed) : parsed);
         }
       }
     } catch {}
   }, []);
   const [hasRemoteTrack, setHasRemoteTrack] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [isIosDevice, setIsIosDevice] = useState(false);
   const [remoteTrackVersion, setRemoteTrackVersion] = useState(0);
   const [isTranscriptOpen, setIsTranscriptOpen] = useState(false);
   const [listenerCount, setListenerCount] = useState<number>(0);
@@ -108,6 +115,14 @@ export default function AudienceListenPage({
   const audioServiceRef = useRef<AudioService | null>(null);
   const sessionKeyRef = useRef<string>('');
   const lockedRoomRef = useRef<string | null>(null);
+
+  // Always keep AudioService synced with the mounted <audio> element (fixes auto-connect null-ref race)
+  const handleAudioElementRef = useCallback((el: HTMLAudioElement | null) => {
+    audioElementRef.current = el;
+    if (el) {
+      audioServiceRef.current?.setRemoteAudioElement(el);
+    }
+  }, []);
 
   // Keep mobile screen awake while actively listening (user-toggleable to save battery)
   // & advertise Media Session so background playback continues when display sleeps
@@ -248,6 +263,9 @@ export default function AudienceListenPage({
         onRemoteTrackChange: (track) => {
           setHasRemoteTrack(Boolean(track));
           setRemoteTrackVersion((v) => v + 1);
+        },
+        onAudioPlaybackBlocked: (blocked) => {
+          setAudioBlocked(blocked);
         },
         onAnnouncementReceived: (ann) => {
           let added = false;
@@ -468,8 +486,11 @@ export default function AudienceListenPage({
       // Resume playback, boost AudioContext & refresh stats/heartbeat when returning from background on mobile
     const handleVisibilityReturn = () => {
       if (document.visibilityState === 'visible') {
-        if (audioElementRef.current && audioElementRef.current.paused && !isMuted) {
-          audioElementRef.current.play().catch(() => {});
+        if (audioElementRef.current) {
+          audioServiceRef.current?.setRemoteAudioElement(audioElementRef.current);
+          if (audioElementRef.current.paused && !isMuted) {
+            audioElementRef.current.play().catch(() => setAudioBlocked(true));
+          }
         }
         audioServiceRef.current?.resumeOutputAudio();
         syncStatsOnce();
@@ -572,11 +593,19 @@ export default function AudienceListenPage({
         useMono,
       });
 
-      // Browser Autoplay: Play audio & apply saved volume/boost level
-      service.setOutputVolume(volume, isMuted);
+      // Browser Autoplay: Apply volume/boost level and attempt playback (shows tap-to-enable banner if blocked)
       if (audioElementRef.current) {
-        audioElementRef.current.volume = Math.min(1, isMuted ? 0 : volume);
-        await audioElementRef.current.play().catch(() => {});
+        service.setRemoteAudioElement(audioElementRef.current);
+      }
+      service.setOutputVolume(volume, isMuted);
+      if (audioElementRef.current && !isMuted) {
+        audioElementRef.current.volume = Math.min(1, volume);
+        try {
+          await audioElementRef.current.play();
+          setAudioBlocked(false);
+        } catch {
+          setAudioBlocked(true);
+        }
       }
       await service.resumeOutputAudio();
 
@@ -593,6 +622,14 @@ export default function AudienceListenPage({
   const handleConfirmLanguageSelection = async () => {
     if (!pendingSelection) return;
 
+    // Prime <audio> element synchronously inside the user tap gesture (critical for iOS Safari / WhatsApp WebView)
+    if (audioElementRef.current) {
+      audioElementRef.current.setAttribute('playsinline', '');
+      audioElementRef.current.setAttribute('webkit-playsinline', '');
+      audioElementRef.current.muted = false;
+      audioElementRef.current.play().catch(() => {});
+    }
+
     // Persist choice in localStorage
     if (typeof window !== 'undefined') {
       localStorage.setItem('vocnix_locked_room_' + eventToken, pendingSelection.roomId);
@@ -606,6 +643,16 @@ export default function AudienceListenPage({
 
     // Connect audio stream
     await connectToAudioRoom(pendingSelection);
+  };
+
+  const handleEnableAudioTap = async () => {
+    const service = getAudioService();
+    if (audioElementRef.current) {
+      service.setRemoteAudioElement(audioElementRef.current);
+    }
+    const ok = await service.unlockAudioPlayback();
+    setAudioBlocked(!ok);
+    if (ok && isMuted) setIsMuted(false);
   };
 
   const handleVolumeChange = (newVol: number) => {
@@ -683,11 +730,22 @@ export default function AudienceListenPage({
     const nextMuted = !isMuted;
     setIsMuted(nextMuted);
     audioServiceRef.current?.setOutputVolume(volume, nextMuted);
+    if (!nextMuted && audioBlocked) {
+      audioServiceRef.current?.unlockAudioPlayback().then((ok) => setAudioBlocked(!ok));
+    }
   };
+
+  // Persistent hidden <audio> element stays mounted across ALL views (loading, selection, locked, exited)
+  // so auto-connect on ?lang= links never hits a null ref on iOS Safari / Android / Desktop.
+  const persistentAudioTag = (
+    <audio ref={handleAudioElementRef} playsInline autoPlay className="hidden" />
+  );
 
   if (hasExited) {
     return (
-      <div className="max-w-md mx-auto my-12 p-8 sm:p-10 bg-slate-900 border border-slate-800 rounded-3xl text-center space-y-6 shadow-xl relative overflow-hidden">
+      <>
+        {persistentAudioTag}
+        <div className="max-w-md mx-auto my-12 p-8 sm:p-10 bg-slate-900 border border-slate-800 rounded-3xl text-center space-y-6 shadow-xl relative overflow-hidden">
 
         {/* Organization Logo or Icon */}
         {eventData?.organization?.logo_url ? (
@@ -732,32 +790,39 @@ export default function AudienceListenPage({
           </button>
         </div>
       </div>
+      </>
     );
   }
 
   if (loadingEvent) {
     return (
-      <div className="min-h-[75vh] flex flex-col items-center justify-center space-y-4">
-        <Loader2 className="w-10 h-10 text-emerald-400 animate-spin" />
-        <p className="text-slate-400 text-sm">Joining event audio channel...</p>
-      </div>
+      <>
+        {persistentAudioTag}
+        <div className="min-h-[75vh] flex flex-col items-center justify-center space-y-4">
+          <Loader2 className="w-10 h-10 text-emerald-400 animate-spin" />
+          <p className="text-slate-400 text-sm">Joining event audio channel...</p>
+        </div>
+      </>
     );
   }
 
   if (error && !eventData && !isLanguageLocked) {
     return (
-      <div className="max-w-md mx-auto my-16 p-8 bg-slate-900/90 border border-red-500/30 rounded-3xl text-center space-y-4">
-        <AlertCircle className="w-12 h-12 text-red-400 mx-auto" />
-        <h2 className="text-xl font-bold text-white">Event Unavailable</h2>
-        <p className="text-sm text-slate-300">{error}</p>
-      </div>
+      <>
+        {persistentAudioTag}
+        <div className="max-w-md mx-auto my-16 p-8 bg-slate-900/90 border border-red-500/30 rounded-3xl text-center space-y-4">
+          <AlertCircle className="w-12 h-12 text-red-400 mx-auto" />
+          <h2 className="text-xl font-bold text-white">Event Unavailable</h2>
+          <p className="text-sm text-slate-300">{error}</p>
+        </div>
+      </>
     );
   }
 
   return (
-    <div className="max-w-xl mx-auto px-4 py-8 sm:py-12 space-y-6">
-      {/* Hidden audio element for WebRTC playback */}
-      <audio ref={audioElementRef} playsInline autoPlay />
+    <>
+      {persistentAudioTag}
+      <div className="max-w-xl mx-auto px-4 py-8 sm:py-12 space-y-6">
 
       {/* Global Event Header */}
       <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-7 text-center space-y-4 shadow-xl">
@@ -976,7 +1041,15 @@ export default function AudienceListenPage({
           {/* Primary Action Button (TAP TO LISTEN) */}
           {!audioConnected ? (
             <button
-              onClick={() => lockedLanguage && connectToAudioRoom(lockedLanguage)}
+              onClick={() => {
+                if (audioElementRef.current) {
+                  audioElementRef.current.setAttribute('playsinline', '');
+                  audioElementRef.current.setAttribute('webkit-playsinline', '');
+                  audioElementRef.current.muted = false;
+                  audioElementRef.current.play().catch(() => {});
+                }
+                if (lockedLanguage) connectToAudioRoom(lockedLanguage);
+              }}
               disabled={connectingAudio || !lockedLanguage}
               className="w-full py-4 rounded-2xl bg-emerald-500 hover:bg-emerald-600 active:scale-[0.99] text-white font-bold text-base flex items-center justify-center space-x-3 transition shadow-xl shadow-emerald-500/25 disabled:opacity-50"
             >
@@ -994,6 +1067,18 @@ export default function AudienceListenPage({
             </button>
           ) : (
             <div className="space-y-4 pt-2">
+              {/* Autoplay Unlock Banner (iOS Safari, WhatsApp In-App Browser & strict autoplay policies) */}
+              {audioBlocked && !isMuted && (
+                <button
+                  type="button"
+                  onClick={handleEnableAudioTap}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-extrabold text-sm flex items-center justify-center space-x-2 transition shadow-lg"
+                >
+                  <Volume2 className="w-5 h-5" />
+                  <span>Tap to Enable Sound</span>
+                </button>
+              )}
+
               <div className="bg-slate-950/70 border border-slate-800/80 p-4 rounded-2xl max-w-xs mx-auto space-y-3">
                 <div className="flex items-center justify-center space-x-3">
                   <button
@@ -1003,57 +1088,69 @@ export default function AudienceListenPage({
                   >
                     {isMuted ? <VolumeX className="w-5 h-5 text-red-400" /> : <Volume2 className="w-5 h-5" />}
                   </button>
-                  <input
-                    type="range"
-                    min="0"
-                    max="3"
-                    step="0.1"
-                    value={isMuted ? 0 : volume}
-                    onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
-                    className={`w-36 cursor-pointer ${volume > 1 && !isMuted ? 'accent-amber-400' : 'accent-emerald-500'}`}
-                    aria-label="Audio volume and boost"
-                  />
-                  <span
-                    className={`text-xs font-mono font-bold w-11 text-right tabular-nums ${
-                      isMuted ? 'text-red-400' : volume > 1 ? 'text-amber-300' : 'text-emerald-300'
-                    }`}
-                  >
-                    {isMuted ? '0%' : `${Math.round(volume * 100)}%`}
-                  </span>
-                </div>
-
-                {/* Quick Volume Boost Presets (Web Audio Gain + Soft Limiter) */}
-                <div className="flex items-center justify-center gap-1.5">
-                  {[
-                    { label: '100%', val: 1 },
-                    { label: '150%', val: 1.5 },
-                    { label: '200%', val: 2 },
-                    { label: '300%', val: 3 },
-                  ].map((preset) => {
-                    const active = !isMuted && Math.abs(volume - preset.val) < 0.05;
-                    const isBoost = preset.val > 1;
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => handleVolumeChange(preset.val)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
-                          active
-                            ? isBoost
-                              ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
-                              : 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
-                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                  {!isIosDevice ? (
+                    <>
+                      <input
+                        type="range"
+                        min="0"
+                        max="3"
+                        step="0.1"
+                        value={isMuted ? 0 : volume}
+                        onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
+                        className={`w-36 cursor-pointer ${volume > 1 && !isMuted ? 'accent-amber-400' : 'accent-emerald-500'}`}
+                        aria-label="Audio volume and boost"
+                      />
+                      <span
+                        className={`text-xs font-mono font-bold w-11 text-right tabular-nums ${
+                          isMuted ? 'text-red-400' : volume > 1 ? 'text-amber-300' : 'text-emerald-300'
                         }`}
                       >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
+                        {isMuted ? '0%' : `${Math.round(volume * 100)}%`}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-xs font-medium text-slate-300">
+                      {isMuted ? 'Audio Muted' : 'Audio On — use iPhone volume buttons'}
+                    </span>
+                  )}
                 </div>
-                {!isMuted && volume > 1 && (
-                  <p className="text-[10px] text-amber-300/90 font-medium text-center">
-                    Audio Boost active ({Math.round(volume * 100)}%) with soft limiter
-                  </p>
+
+                {/* Quick Volume Boost Presets (Android & Desktop — bypassed on iOS WebKit for reliability) */}
+                {!isIosDevice && (
+                  <>
+                    <div className="flex items-center justify-center gap-1.5">
+                      {[
+                        { label: '100%', val: 1 },
+                        { label: '150%', val: 1.5 },
+                        { label: '200%', val: 2 },
+                        { label: '300%', val: 3 },
+                      ].map((preset) => {
+                        const active = !isMuted && Math.abs(volume - preset.val) < 0.05;
+                        const isBoost = preset.val > 1;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => handleVolumeChange(preset.val)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                              active
+                                ? isBoost
+                                  ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                                  : 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!isMuted && volume > 1 && (
+                      <p className="text-[10px] text-amber-300/90 font-medium text-center">
+                        Audio Boost active ({Math.round(volume * 100)}%) with soft limiter
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -1229,5 +1326,6 @@ export default function AudienceListenPage({
         />
       )}
     </div>
+    </>
   );
 }
