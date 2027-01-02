@@ -568,71 +568,135 @@ export class AudioService {
     targetAudioElement?: HTMLAudioElement | null;
     useMono?: boolean;
   }): Promise<void> {
-    try {
-      this.callbacks.onConnectionChange?.('connecting');
-      const useMono = params.useMono !== false;
-      this.isMonoChannel = useMono;
+    this.callbacks.onConnectionChange?.('connecting');
+    const useMono = params.useMono !== false;
+    this.isMonoChannel = useMono;
 
-      if (params.targetAudioElement) {
-        this.remoteAudioElement = params.targetAudioElement;
-      }
-
-      this.room = new Room({
-        adaptiveStream: true,
-      });
-
-      this.setupRoomEvents();
-
-      // Listen for incoming translator audio track
-      this.room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, publication: TrackPublication, participant: RemoteParticipant) => {
-        if (track.kind === Track.Kind.Audio) {
-          this.attachRemoteAudioTrack(track);
-        }
-      });
-
-      this.room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
-        if (track.kind === Track.Kind.Audio) {
-          if (this.remoteAudioTrack === track) {
-            this.remoteAudioTrack = null;
-          }
-          this.teardownOutputBoostNodes();
-          if (this.remoteAudioElement) {
-            track.detach(this.remoteAudioElement);
-          }
-          this.callbacks.onRemoteTrackChange?.(null);
-        }
-      });
-
-      await this.room.connect(params.wsUrl, params.token);
-
-      // Safety net: bind any already-subscribed remote audio track (handles reconnect races)
-      if (!this.remoteAudioTrack) {
-        for (const p of Array.from(this.room.remoteParticipants.values())) {
-          for (const pub of Array.from(p.audioTrackPublications.values())) {
-            if (pub.isSubscribed && pub.track && pub.track.kind === Track.Kind.Audio) {
-              this.attachRemoteAudioTrack(pub.track as RemoteTrack);
-              break;
-            }
-          }
-          if (this.remoteAudioTrack) break;
-        }
-      }
-
-      // Report initial browser autoplay status (e.g. iOS Safari / WhatsApp WebView)
-      if (!this.room.canPlaybackAudio) {
-        this.callbacks.onAudioPlaybackBlocked?.(true);
-      } else {
-        this.callbacks.onAudioPlaybackBlocked?.(false);
-      }
-
-      this.callbacks.onConnectionChange?.('connected');
-      this.updateParticipantCount();
-    } catch (err: any) {
-      this.callbacks.onConnectionChange?.('error');
-      this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
-      this.cleanup();
-      throw err;
+    if (params.targetAudioElement) {
+      this.remoteAudioElement = params.targetAudioElement;
+      this.configureAudioElement(params.targetAudioElement);
     }
+
+    // Build progressive connection strategy:
+    // - iOS/iPadOS WebKit (especially Mobile Safari 26.x) hits `could not establish pc connection`
+    //   far more often with `singlePeerConnection: true`, so start with dual-PC mode and fall back
+    //   to TURN/TLS relay on port 443 if direct UDP/ICE still fails.
+    // - Android/Desktop keep fast `singlePeerConnection: true` first, with dual-PC and relay fallbacks.
+    const isIos = isIosWebKit();
+    const attempts: Array<{ singlePeerConnection: boolean; relayOnly: boolean; label: string }> = isIos
+      ? [
+          { singlePeerConnection: false, relayOnly: false, label: 'ios-dual-pc' },
+          { singlePeerConnection: false, relayOnly: true, label: 'ios-turn-relay' },
+        ]
+      : [
+          { singlePeerConnection: true, relayOnly: false, label: 'default-single-pc' },
+          { singlePeerConnection: false, relayOnly: false, label: 'fallback-dual-pc' },
+          { singlePeerConnection: false, relayOnly: true, label: 'fallback-turn-relay' },
+        ];
+
+    let lastErr: unknown = null;
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      try {
+        await this.connectAudienceAttempt(params.wsUrl, params.token, attempt);
+        return;
+      } catch (err: any) {
+        lastErr = err;
+        const msg = String(err?.message || err || '').toLowerCase();
+        const isPcOrIceError =
+          msg.includes('pc connection') ||
+          msg.includes('could not establish') ||
+          msg.includes('ice') ||
+          msg.includes('timeout');
+
+        // Clean up failed Room before any retry (keep remoteAudioElement intact)
+        this.teardownRoomOnly();
+
+        if (!isPcOrIceError || i === attempts.length - 1) {
+          break;
+        }
+        console.warn(`[AudioService] Audience attempt "${attempt.label}" failed (${msg}); retrying with fallback...`);
+      }
+    }
+
+    this.callbacks.onConnectionChange?.('error');
+    const finalErr = lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'Failed to connect to live audio'));
+    this.callbacks.onError?.(finalErr);
+    this.cleanup();
+    throw finalErr;
+  }
+
+  private teardownRoomOnly(): void {
+    this.teardownOutputBoostNodes();
+    this.remoteAudioTrack = null;
+    if (this.room) {
+      try {
+        this.room.removeAllListeners();
+        this.room.disconnect();
+      } catch {}
+      this.room = null;
+    }
+  }
+
+  private async connectAudienceAttempt(
+    wsUrl: string,
+    token: string,
+    opts: { singlePeerConnection: boolean; relayOnly: boolean; label: string }
+  ): Promise<void> {
+    this.room = new Room({
+      adaptiveStream: true,
+      singlePeerConnection: opts.singlePeerConnection,
+    });
+
+    this.setupRoomEvents();
+
+    // Listen for incoming translator audio track
+    this.room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, publication: TrackPublication, participant: RemoteParticipant) => {
+      if (track.kind === Track.Kind.Audio) {
+        this.attachRemoteAudioTrack(track);
+      }
+    });
+
+    this.room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
+      if (track.kind === Track.Kind.Audio) {
+        if (this.remoteAudioTrack === track) {
+          this.remoteAudioTrack = null;
+        }
+        this.teardownOutputBoostNodes();
+        if (this.remoteAudioElement) {
+          track.detach(this.remoteAudioElement);
+        }
+        this.callbacks.onRemoteTrackChange?.(null);
+      }
+    });
+
+    await this.room.connect(wsUrl, token, {
+      peerConnectionTimeout: opts.relayOnly ? 12000 : 10000,
+      rtcConfig: opts.relayOnly ? { iceTransportPolicy: 'relay' } : undefined,
+    });
+
+    // Safety net: bind any already-subscribed remote audio track (handles reconnect races)
+    if (!this.remoteAudioTrack) {
+      for (const p of Array.from(this.room.remoteParticipants.values())) {
+        for (const pub of Array.from(p.audioTrackPublications.values())) {
+          if (pub.isSubscribed && pub.track && pub.track.kind === Track.Kind.Audio) {
+            this.attachRemoteAudioTrack(pub.track as RemoteTrack);
+            break;
+          }
+        }
+        if (this.remoteAudioTrack) break;
+      }
+    }
+
+    // Report initial browser autoplay status (e.g. iOS Safari / WhatsApp WebView)
+    if (!this.room.canPlaybackAudio) {
+      this.callbacks.onAudioPlaybackBlocked?.(true);
+    } else {
+      this.callbacks.onAudioPlaybackBlocked?.(false);
+    }
+
+    this.callbacks.onConnectionChange?.('connected');
+    this.updateParticipantCount();
   }
 
   // ==========================================================
